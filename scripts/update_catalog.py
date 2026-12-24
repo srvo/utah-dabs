@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 import unicodedata
@@ -306,8 +307,102 @@ EXPORT_COLUMNS = [
     "other_locations", "tasting_notes",
     "critic_score", "critic_reviews", "critic_match", "critic_region", "critic_note",
     "abv_verified", "web_rating", "web_source", "web_url", "web_note",
-    "abv_source", "cal_verified",
+    "abv_source", "cal_verified", "wine_style",
 ]
+
+WINE_STYLE_ORDER = [
+    "White · Mineral & Saline",
+    "White · Crisp & Aromatic",
+    "White · Rich & Oaked",
+    "White · Off-Dry & Sweet",
+    "Sparkling",
+    "Rosé & Blush",
+    "Red · Light & Earthy",
+    "Red · Bold & Structured",
+    "Dessert & Fortified",
+]
+_MINERAL_APPELLATION_RE = re.compile(
+    r"\b(chablis|petit chablis|pouilly[- ]fuiss|saint[- ]v[eé]ran|m[aâ]con|puligny|chassagne|"
+    r"sancerre|pouilly[- ]fum|blanc fum[eé]|muscadet|vouvray|savenni[eè]res|menetou|reuilly|quincy|touraine|"
+    r"albari[nñ]o|alvarinho|assyrtiko|santorini|etna bianco|soave|vermentino|gavi|cortese|picpoul|"
+    r"gr[uü]ner|txakol|vinho verde|loureiro|godello|verdejo|fiano|greco|pecorino|falanghina|"
+    r"alto adige|lugana|verdicchio|pewsey vale|clare valley|eden valley|trimbach|hugel|riesling trock)\b",
+    re.I,
+)
+_MINERAL_NOTE_RE = re.compile(
+    r"\b(mineral\w*|chalk\w*|flint\w*|salin\w*|slate|wet stone|stony|limestone|oyster shell|steely)\b",
+    re.I,
+)
+_SWEET_WHITE_RE = re.compile(
+    r"\b(moscato|muscat|spumante|asti|late harvest|ice wine|sauternes|sweet|demi[- ]sec|piesporter|"
+    r"auslese|spatlese|spätlese|kabinett|white zinfandel)\b",
+    re.I,
+)
+_JUG_WINE_RE = re.compile(
+    r"\b(livingston|franzia|almaden|carlo rossi|peter vella|gallo family|barefoot|yellow tail|sutter home)\b",
+    re.I,
+)
+_RICH_WHITE_RE = re.compile(
+    r"\b(chardonnay|viognier|roussanne|marsanne|semillon|sémillon|white rhone|white bordeaux|meursault|montrachet)\b",
+    re.I,
+)
+_LIGHT_RED_RE = re.compile(
+    r"\b(pinot noir|gamay|beaujolais|barbera|dolcetto|frappato|etna rosso|nerello|lambrusco|burgundy|bourgogne|"
+    r"grenache|garnacha|zweigelt|blaufr[aä]nkisch|chianti|sangiovese|nebbiolo|barolo|barbaresco|valpolicella|"
+    r"cotes du rhone|côtes du rhône)\b",
+    re.I,
+)
+_FRENCH_MINERAL_CHARD_RE = re.compile(
+    r"\b(chablis|petit chablis|m[aâ]con|pouilly[- ]fuiss|saint[- ]v[eé]ran|puligny|chassagne)\b",
+    re.I,
+)
+
+
+def classify_wine_style(category, subcategory, div_name, name, critic_match="", critic_region="", critic_note="", tasting_notes=""):
+    if category == "Dessert & Fortified Wine":
+        return "Dessert & Fortified"
+    if category != "Wine":
+        return ""
+    sub = str(subcategory or "").upper()
+    dv = str(div_name or "").upper()
+    nm = str(name or "")
+    hay = f"{nm} {sub} {critic_match} {critic_region}"
+    notes = f"{critic_note} {tasting_notes}"
+
+    if "SPARKLING" in sub or "CHAMPAGNE" in sub or "PROSECCO" in sub or "CAVA" in sub or "CHAMPAGNE" in dv:
+        return "Sparkling"
+    if "ROSE" in sub or "BLUSH" in sub or "BLUSH & ROSE" in dv or re.search(r"\bros[eé]\b", nm, re.I):
+        return "Rosé & Blush"
+
+    is_red = (
+        "RED" in sub or "RED TABLE" in dv or "CHIANTI" in sub or "RIOJA" in sub
+        or ("BORDEAUX" in sub and "WHITE" not in sub)
+        or any(k in sub for k in (
+            "CABERNET", "MERLOT", "PINOT NOIR", "ZINFANDEL", "SYRAH", "MALBEC",
+            "SHIRAZ", "PETITE SIRAH", "SANGIOVESE", "PIEDMONT", "TUSCANY", "RHONE",
+        ))
+    )
+    is_white = (
+        "WHITE" in sub or "WHITE TABLE" in dv or "CHARDONNAY" in sub or "SAUVIGNON BLANC" in sub
+        or "PINOT GRIG" in sub or "RIESLING" in sub or "MOSCATO" in sub or "VIOGNIER" in sub
+        or "ORANGE WINE" in sub or (not is_red and bool(_MINERAL_APPELLATION_RE.search(hay)))
+    )
+    if is_white and not is_red:
+        if _SWEET_WHITE_RE.search(f"{nm} {sub}"):
+            return "White · Off-Dry & Sweet"
+        is_chard = "CHARDONNAY" in sub or "CHARDONNAY" in nm.upper()
+        if not _JUG_WINE_RE.search(nm):
+            if is_chard:
+                if _FRENCH_MINERAL_CHARD_RE.search(hay):
+                    return "White · Mineral & Saline"
+            elif _MINERAL_APPELLATION_RE.search(hay) or _MINERAL_NOTE_RE.search(notes):
+                return "White · Mineral & Saline"
+        if _RICH_WHITE_RE.search(hay):
+            return "White · Rich & Oaked"
+        return "White · Crisp & Aromatic"
+    if is_red:
+        return "Red · Light & Earthy" if _LIGHT_RED_RE.search(hay) else "Red · Bold & Structured"
+    return ""
 
 _STRAIGHT_SPIRIT_CLASS_PREFIXES = (
     "GIN - DRY", "VODKA - BASIC", "VODKA - DOMESTIC", "VODKA - IMPORTED",
@@ -345,6 +440,76 @@ _CAL_MAX_NON_ALC_100ML = {
     "Sake": 60.0, "Spirits": 70.0, "Liqueurs & Schnapps": 260.0,
     "Cream Liqueurs": 300.0, "Other": 180.0,
 }
+
+
+def gh_annotate(level, msg):
+    """Emit GitHub Actions workflow annotations and always mirror errors/warnings to stderr."""
+    clean = str(msg).replace("\r", " ").replace("\n", " ").strip()
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::{level}::{clean}", file=sys.stderr, flush=True)
+    else:
+        print(f"[{level.upper()}] {clean}", file=sys.stderr, flush=True)
+
+
+def write_step_summary(meta):
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    lines = [
+        "### Utah DABS Catalog Refresh Summary",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Source file | `{meta.get('source_filename')}` |",
+        f"| Total products | {meta.get('total_products', 0):,} ({meta.get('in_store_products', 0):,} in-store) |",
+        f"| Critic-scored wines (WE) | {meta.get('critic_scored_wines', 0):,} |",
+        f"| Iowa ABD CSC matches | {meta.get('iowa_matched_skus', 0):,} |",
+        f"| Verified ABV SKUs | {meta.get('verified_abv_skus', 0):,} |",
+        f"| Verified Calorie SKUs | {meta.get('verified_cal_skus', 0):,} |",
+        f"| Mineral & Saline Whites (in-store) | {meta.get('mineral_white_skus', 0):,} |",
+        f"| Checked SKUs / Stores | {meta.get('checked_skus', 0):,} SKUs / {meta.get('total_stores', 0)} stores |",
+        f"| Warnings | {len(meta.get('warnings', []))} |",
+        "",
+    ]
+    if meta.get("warnings"):
+        lines.append("**Warnings:**")
+        for w in meta["warnings"]:
+            lines.append(f"- {w}")
+    try:
+        with open(summary_path, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        gh_annotate("warning", f"Could not write GITHUB_STEP_SUMMARY: {exc}")
+
+
+def validate_catalog_payload(payload):
+    """Fail loudly if any core catalog invariant is violated."""
+    cols = payload.get("columns", [])
+    rows = payload.get("rows", [])
+    meta = payload.get("meta", {})
+    if len(cols) != len(EXPORT_COLUMNS):
+        raise RuntimeError(f"Column count mismatch: expected {len(EXPORT_COLUMNS)}, got {len(cols)}")
+    if len(rows) < MIN_EXPECTED_ROWS:
+        raise RuntimeError(f"Too few exported rows: {len(rows)} < {MIN_EXPECTED_ROWS}")
+    ci = {c: i for i, c in enumerate(cols)}
+    bad_widths = sum(1 for r in rows if len(r) != len(cols))
+    if bad_widths:
+        raise RuntimeError(f"{bad_widths} row(s) do not match column width {len(cols)}")
+    if payload.get("store_details") and meta.get("total_stores", 0) < 50:
+        raise RuntimeError(f"Expected >= 50 Utah DABS stores, got {meta.get('total_stores')}")
+    low_cal = [r[ci["sku"]] for r in rows if r[ci["cal_per_unit"]] < 50.0]
+    if low_cal:
+        raise RuntimeError(f"Found {len(low_cal)} row(s) below ethanol calorie floor (50 kcal/unit): {low_cal[:5]}")
+    nine_iowa = [r[ci["sku"]] for r in rows if str(r[ci["sku"]]).startswith("9") and r[ci["abv_source"]] == "Iowa ABD"]
+    if nine_iowa:
+        raise RuntimeError(f"Invalid 9xxxxx Iowa ABD CSC match(es): {nine_iowa[:5]}")
+    oob = [
+        (r[ci["sku"]], r[ci["category"]], r[ci["abv"]])
+        for r in rows
+        if r[ci["abv_verified"]] and _valid_abv(r[ci["abv"]], r[ci["category"]]) is None
+    ]
+    if oob:
+        raise RuntimeError(f"Found {len(oob)} verified ABV value(s) outside category bounds: {oob[:5]}")
 
 
 def safe_load_json(path, default):
@@ -1373,6 +1538,9 @@ def main():
     parser.add_argument("--skip-critic-scores", action="store_true", help="Skip Wine Enthusiast enrichment")
     parser.add_argument("--skip-iowa-abd", action="store_true", help="Skip Iowa ABD exact-CSC proof/ABV join")
     parser.add_argument("--iowa-ttl-days", type=int, default=IOWA_ABD_TTL_DAYS, help="Iowa ABD proof cache TTL in days")
+    parser.add_argument("--focus-wine-style", default="", help="Prioritize a wine_style (e.g. 'White · Mineral & Saline') for live stock & Keenable grounding")
+    parser.add_argument("--strict", action="store_true", help="Exit non-zero loudly if warnings exceed --max-warnings")
+    parser.add_argument("--max-warnings", type=int, default=0, help="Maximum allowed warnings under --strict (default: 0)")
     args = parser.parse_args()
 
     warnings = []
@@ -1503,6 +1671,30 @@ def main():
     )
 
     in_store_mask = status_labels.isin(IN_STORE_STATUSES)
+    wine_styles = [
+        classify_wine_style(
+            enriched["Category"].iat[i],
+            enriched["Class name"].iat[i],
+            enriched["Div Name"].iat[i],
+            enriched["Description"].iat[i],
+            c_matches[i],
+            c_regions[i],
+            c_notes[i],
+            str(store_cache.get(enriched["CSC"].iat[i], {}).get("tasting_notes", ""))
+            if isinstance(store_cache.get(enriched["CSC"].iat[i]), dict) else "",
+        )
+        for i in range(len(enriched))
+    ]
+    wine_style_series = pd.Series(wine_styles, index=enriched.index, dtype=str)
+    mineral_white_mask = in_store_mask & (wine_style_series == "White · Mineral & Saline")
+    focus_mask = (
+        in_store_mask & (wine_style_series == args.focus_wine_style)
+        if args.focus_wine_style
+        else pd.Series([False] * len(enriched), index=enriched.index)
+    )
+    if args.focus_wine_style:
+        print(f"Focus wine style '{args.focus_wine_style}': {int(focus_mask.sum())} in-store SKUs prioritized.")
+
     if args.max_keenable_checks > 0:
         valid_skus = set(enriched["CSC"])
         k_seed = []
@@ -1519,26 +1711,27 @@ def main():
                 if cap is not None and added >= cap:
                     break
 
+        if args.focus_wine_style:
+            focus_k = enriched.loc[focus_mask].sort_values("Retail Price")["CSC"].tolist()
+            _k_add(focus_k)
+
         not_iowa_mask = ~enriched["CSC"].str.zfill(6).isin(iowa_proof)
-        # Prioritize non-Iowa-verified SKUs where ABV & calories vary most:
-        # 1. Beer (on-sale first)
+        # Prioritize mineral whites, then non-Iowa SKUs where ABV & calories vary most:
+        min_w_skus = enriched.loc[mineral_white_mask].sort_values("Retail Price")["CSC"].tolist()
+        _k_add(min_w_skus, cap=40)
         beer_sale = enriched.loc[in_store_mask & on_sale & (enriched["Category"] == "Beer")].sort_values("Retail Price")["CSC"].tolist()
         beer_all = enriched.loc[in_store_mask & (enriched["Category"] == "Beer")].sort_values("Description")["CSC"].tolist()
         _k_add(beer_sale + beer_all, cap=20)
-        # 2. Premixed / FMB, Cider & Sake
         rtd_cats = {"Premixed / FMB", "Cider & Fruit Wine", "Sake"}
         rtd_list = enriched.loc[in_store_mask & enriched["Category"].isin(rtd_cats)].sort_values("Retail Price")["CSC"].tolist()
         _k_add(rtd_list, cap=15)
-        # 3. Cream & sweet liqueurs not already covered by Iowa ABD
         liq_cats = {"Cream Liqueurs", "Liqueurs & Schnapps"}
         liq_list = enriched.loc[in_store_mask & not_iowa_mask & enriched["Category"].isin(liq_cats)].sort_values("Retail Price")["CSC"].tolist()
         _k_add(liq_list, cap=15)
-        # 4. Unmatched wines (on-sale first)
         unmatched_wine_mask = in_store_mask & (enriched["Category"] == "Wine") & pd.Series([s is None for s in c_scores], index=enriched.index)
         wine_sale = enriched.loc[unmatched_wine_mask & on_sale].sort_values("Retail Price")["CSC"].tolist()
         wine_all = enriched.loc[unmatched_wine_mask].sort_values("Retail Price")["CSC"].tolist()
         _k_add(wine_sale + wine_all, cap=15)
-        # 5. Remaining checked store SKUs & non-Iowa spirits
         _k_add([s for s in store_cache.keys() if str(s).zfill(6) not in iowa_proof], cap=15)
         spirit_rem = enriched.loc[in_store_mask & not_iowa_mask & (enriched["Category"] == "Spirits") & on_sale].sort_values("Retail Price")["CSC"].tolist()
         _k_add(spirit_rem, cap=15)
@@ -1597,7 +1790,8 @@ def main():
                 print(f"Warning: {msg}")
 
     priority_skus = (
-        enriched.loc[in_store_mask & on_sale, "CSC"].tolist()
+        (enriched.loc[focus_mask, "CSC"].tolist() if args.focus_wine_style else [])
+        + enriched.loc[in_store_mask & on_sale, "CSC"].tolist()
         + enriched.loc[status_labels == "Limited", "CSC"].tolist()
         + enriched.loc[in_store_mask, "CSC"].tolist()
     )
@@ -1751,7 +1945,7 @@ def main():
             int(c_revs[i]) if c_revs[i] is not None else None,
             c_matches[i], c_regions[i], c_notes[i],
             abv_ver, web_rating, web_source, web_url, web_note,
-            abv_source, cal_ver,
+            abv_source, cal_ver, wine_styles[i],
         ])
 
     store_details = {
@@ -1800,6 +1994,8 @@ def main():
             "iowa_matched_skus": iowa_matched_skus,
             "abv_sources": "Iowa ABD Open Data (NABCA CSC) + Keenable (keenable.ai)",
             "cal_source": "Zero-carb spirit physics + USDA FoodData Central SR Legacy + Keenable",
+            "mineral_white_skus": int(mineral_white_mask.sum()),
+            "wine_styles": WINE_STYLE_ORDER,
             "grounding_source": "Keenable (keenable.ai)",
             "keenable_ttl_days": args.keenable_ttl_days,
             "default_home": DEFAULT_HOME_REGION,
@@ -1818,11 +2014,21 @@ def main():
 
     atomic_write_json(output_json, payload, compact=True)
     check = safe_load_json(output_json, {})
-    if len(check.get("rows", [])) != len(rows) or len(check.get("columns", [])) != len(EXPORT_COLUMNS):
-        raise RuntimeError("Post-write validation failed for catalog.json!")
+    validate_catalog_payload(check)
+    write_step_summary(check.get("meta", {}))
+
+    for w in warnings:
+        gh_annotate("warning", w)
 
     size_mb = os.path.getsize(output_json) / (1024 * 1024)
     print(f"Validated & wrote {output_json} ({size_mb:.2f} MB) | Products: {len(rows):,} | Critic-scored: {critic_scored:,} | Iowa CSC: {iowa_matched_skus:,} | Verified ABV: {verified_abv_skus:,} | Verified Cal: {verified_cal_skus:,} | Grounded: {grounded_skus:,} | Store details: {len(store_details):,} | Warnings: {len(warnings)}")
+
+    if args.strict and len(warnings) > args.max_warnings:
+        gh_annotate(
+            "error",
+            f"Strict mode failed: {len(warnings)} warning(s) exceeded --max-warnings={args.max_warnings}.",
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

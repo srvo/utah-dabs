@@ -77,6 +77,11 @@
       </section>
 
       <section class="facet-group">
+        <h3 class="facet-title">Wine Style</h3>
+        <div class="facet-list" id="wineStyleFacetList"></div>
+      </section>
+
+      <section class="facet-group">
         <h3 class="facet-title">Subcategory</h3>
         <input type="search" id="subcatSearch" class="facet-search" placeholder="Filter subcategories…">
         <div class="facet-list facet-scroll" id="subcategoryFacetList"></div>
@@ -124,7 +129,7 @@
     <div class="backdrop" id="sidebarBackdrop"></div>
 
     <section class="content">
-      <div class="warning-banner" id="dataWarningBanner" role="status" hidden></div>
+      <div class="warning-banner" id="dataWarningBanner" role="alert" aria-live="assertive" hidden></div>
 
       <div class="kpi-strip" id="kpiStrip" aria-label="Filtered view summary">
         <div class="kpi-card">

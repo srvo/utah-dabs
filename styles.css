@@ -522,6 +522,12 @@ button:disabled {
   color: var(--accent-dark);
   font-size: 12.5px;
 }
+.warning-banner.is-error {
+  background: var(--sale-bg);
+  border-color: var(--sale-border);
+  color: var(--sale);
+  font-weight: 500;
+}
 
 /* KPI Strip */
 .kpi-strip {
@@ -774,6 +780,11 @@ button:disabled {
   border-color: #c7d2fe;
   color: #3730a3;
   font-variant-numeric: tabular-nums;
+}
+.badge-style {
+  background: #f0fdfa;
+  border-color: #99f6e4;
+  color: #115e59;
 }
 .abv-verified {
   color: var(--local);

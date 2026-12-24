@@ -25,6 +25,17 @@
   const ALLOWED_STORES = new Set([
     "All", "In Stock Locally", "Other Stores Only", "Warehouse / None", "Not Checked",
   ]);
+  const WINE_STYLE_ORDER = [
+    "White · Mineral & Saline",
+    "White · Crisp & Aromatic",
+    "White · Rich & Oaked",
+    "White · Off-Dry & Sweet",
+    "Sparkling",
+    "Rosé & Blush",
+    "Red · Light & Earthy",
+    "Red · Bold & Structured",
+    "Dessert & Fortified",
+  ];
   const FALLBACK_REGIONS = [
     {
       id: DEFAULT_HOME,
@@ -81,6 +92,7 @@
     inStoreOnly: true,
     onSaleOnly: false,
     categories: new Set(),
+    wineStyles: new Set(),
     subcategories: new Set(),
     sizeTiers: new Set(),
     statuses: new Set(),
@@ -120,6 +132,7 @@
     inStoreToggle: document.getElementById("inStoreToggle"),
     inStoreCount: document.getElementById("inStoreCount"),
     categoryFacetList: document.getElementById("categoryFacetList"),
+    wineStyleFacetList: document.getElementById("wineStyleFacetList"),
     subcatSearch: document.getElementById("subcatSearch"),
     subcategoryFacetList: document.getElementById("subcategoryFacetList"),
     sizeTierFacetList: document.getElementById("sizeTierFacetList"),
@@ -247,6 +260,7 @@
       inStoreOnly: state.inStoreOnly,
       onSaleOnly: state.onSaleOnly,
       categories: [...state.categories],
+      wineStyles: [...state.wineStyles],
       subcategories: [...state.subcategories],
       sizeTiers: [...state.sizeTiers],
       statuses: [...state.statuses],
@@ -306,6 +320,7 @@
     if (typeof prefs.inStoreOnly === "boolean") state.inStoreOnly = prefs.inStoreOnly;
     if (typeof prefs.onSaleOnly === "boolean") state.onSaleOnly = prefs.onSaleOnly;
     if (Array.isArray(prefs.categories)) state.categories = new Set(prefs.categories.filter((v) => typeof v === "string"));
+    if (Array.isArray(prefs.wineStyles)) state.wineStyles = new Set(prefs.wineStyles.filter((v) => typeof v === "string"));
     if (Array.isArray(prefs.subcategories)) state.subcategories = new Set(prefs.subcategories.filter((v) => typeof v === "string"));
     if (Array.isArray(prefs.sizeTiers)) state.sizeTiers = new Set(prefs.sizeTiers.filter((v) => typeof v === "string"));
     if (Array.isArray(prefs.statuses)) state.statuses = new Set(prefs.statuses.filter((v) => typeof v === "string"));
@@ -318,6 +333,7 @@
 
   function sanitizeStateAgainstCatalog() {
     const validCats = new Set(allItems.map((it) => it.category));
+    const validWStyles = new Set(allItems.map((it) => it.wine_style).filter(Boolean));
     const validSubs = new Set(allItems.map((it) => it.subcategory));
     const validSizes = new Set(allItems.map((it) => it.size_tier));
     const validStatuses = new Set(allItems.map((it) => it.status));
@@ -329,6 +345,7 @@
       }
     };
     prune(state.categories, validCats);
+    prune(state.wineStyles, validWStyles);
     prune(state.subcategories, validSubs);
     prune(state.sizeTiers, validSizes);
     prune(state.statuses, validStatuses);
@@ -572,6 +589,7 @@
     if (excludeFacet !== "store" && state.store !== "All" && item.availability !== state.store) return false;
     if (excludeFacet !== "critic" && !matchesCritic(item, state.criticMin)) return false;
     if (excludeFacet !== "categories" && state.categories.size > 0 && !state.categories.has(item.category)) return false;
+    if (excludeFacet !== "wineStyles" && state.wineStyles.size > 0 && !state.wineStyles.has(item.wine_style)) return false;
     if (excludeFacet !== "subcategories" && state.subcategories.size > 0 && !state.subcategories.has(item.subcategory)) return false;
     if (excludeFacet !== "sizeTiers" && state.sizeTiers.size > 0 && !state.sizeTiers.has(item.size_tier)) return false;
     if (excludeFacet !== "statuses" && state.statuses.size > 0 && !state.statuses.has(item.status)) return false;
@@ -618,6 +636,7 @@
       if (!state.inStoreOnly) params.set("all_status", "1");
       if (state.onSaleOnly) params.set("sale", "1");
       if (state.categories.size) params.set("cat", [...state.categories].join("|"));
+      if (state.wineStyles.size) params.set("wstyle", [...state.wineStyles].join("|"));
       if (state.subcategories.size) params.set("sub", [...state.subcategories].join("|"));
       if (state.sizeTiers.size) params.set("size", [...state.sizeTiers].join("|"));
       if (state.statuses.size) params.set("status", [...state.statuses].join("|"));
@@ -643,6 +662,7 @@
     if (params.get("sale") === "1") state.onSaleOnly = true;
     const splitPipe = (k) => (params.get(k) ? params.get(k).split("|").filter(Boolean) : []);
     if (params.has("cat")) state.categories = new Set(splitPipe("cat"));
+    if (params.has("wstyle")) state.wineStyles = new Set(splitPipe("wstyle"));
     if (params.has("sub")) state.subcategories = new Set(splitPipe("sub"));
     if (params.has("size")) state.sizeTiers = new Set(splitPipe("size"));
     if (params.has("status")) state.statuses = new Set(splitPipe("status"));
@@ -737,6 +757,11 @@
     const allCats = [...new Set(allItems.map((it) => it.category))].sort();
     renderCheckboxFacet(el.categoryFacetList, allCats, catCounts, state.categories, "cat");
 
+    const wsBase = allItems.filter((it) => it.wine_style && matchesItem(it, "wineStyles"));
+    const wsCounts = countBy(wsBase, (it) => it.wine_style);
+    const wsOptions = [...new Set([...WINE_STYLE_ORDER, ...allItems.map((it) => it.wine_style).filter(Boolean)])];
+    renderCheckboxFacet(el.wineStyleFacetList, wsOptions, wsCounts, state.wineStyles, "wstyle");
+
     const subBase = allItems.filter((it) => matchesItem(it, "subcategories"));
     const subCounts = countBy(subBase, (it) => it.subcategory);
     let subOptions = [
@@ -804,6 +829,7 @@
     if (state.onSaleOnly) add("On Sale (SPA)", "onSaleOnly");
     if (!state.inStoreOnly) add("Including non-in-store", "inStoreOnly");
     state.categories.forEach((v) => add(v, "cat", v));
+    state.wineStyles.forEach((v) => add(v, "wstyle", v));
     state.subcategories.forEach((v) => add(v, "sub", v));
     state.sizeTiers.forEach((v) => add(v, "size", v));
     state.statuses.forEach((v) => add(`Status: ${v}`, "status", v));
@@ -943,6 +969,7 @@
           </div>
           <div class="card-badges">
             ${availabilityBadge(it)}
+            ${it.wine_style ? `<span class="badge badge-style">${escapeHtml(it.wine_style)}</span>` : ""}
             ${it.critic_score !== null ? `<span class="badge badge-critic">WE ${it.critic_score.toFixed(1)}</span>` : ""}
             ${it.web_rating ? `<span class="badge badge-web">${escapeHtml(it.web_source ? `${it.web_source} ${it.web_rating}` : it.web_rating)}</span>` : ""}
             ${it.on_sale ? '<span class="badge badge-sale">On Sale</span>' : ""}
@@ -984,6 +1011,7 @@
     state.inStoreOnly = true;
     state.onSaleOnly = false;
     state.categories.clear();
+    state.wineStyles.clear();
     state.subcategories.clear();
     state.sizeTiers.clear();
     state.statuses.clear();
@@ -1013,6 +1041,7 @@
       <h2 class="drawer-title">${escapeHtml(item.name)}</h2>
       <div class="card-badges">
         ${availabilityBadge(item)}
+        ${item.wine_style ? `<span class="badge badge-style">${escapeHtml(item.wine_style)}</span>` : ""}
         ${item.on_sale ? '<span class="badge badge-sale">On Sale (SPA)</span>' : ""}
         <span class="badge badge-muted">${escapeHtml(item.status)}</span>
         <span class="badge badge-muted">${item.size_ml} ml</span>
@@ -1239,23 +1268,40 @@
       obj.abv_verified = Boolean(obj.abv_verified);
       obj.abv_source = String(obj.abv_source || "");
       obj.cal_verified = Boolean(obj.cal_verified);
+      obj.wine_style = String(obj.wine_style || "");
       obj.web_rating = String(obj.web_rating || "");
       obj.web_source = String(obj.web_source || "");
       obj.web_url = safeHttpUrl(obj.web_url);
       obj.web_note = String(obj.web_note || "");
-      obj._search = `${obj.name} ${obj.sku} ${obj.subcategory} ${obj.vendor} ${obj.tasting_notes} ${obj.critic_match} ${obj.critic_region} ${obj.abv_source} ${obj.web_source} ${obj.web_note}`.toLowerCase();
+      obj._search = `${obj.name} ${obj.sku} ${obj.subcategory} ${obj.vendor} ${obj.tasting_notes} ${obj.critic_match} ${obj.critic_region} ${obj.abv_source} ${obj.wine_style} ${obj.web_source} ${obj.web_note}`.toLowerCase();
       items.push(obj);
+    }
+    if (items.length === 0) {
+      throw new Error("Catalog loaded with 0 valid product rows.");
     }
     return { items, skipped };
   }
 
+  function showFatalRuntimeError(label, err) {
+    const detail = err && err.message ? err.message : String(err || "Unexpected runtime error");
+    console.error(`[Utah DABS Explorer] ${label}:`, err);
+    if (!el.dataWarningBanner) return;
+    el.metaPill.classList.add("has-warning");
+    el.dataWarningBanner.classList.add("is-error");
+    el.dataWarningBanner.hidden = false;
+    el.dataWarningBanner.innerHTML =
+      `<strong>${escapeHtml(label)}:</strong> ${escapeHtml(detail)} — check browser console for details.`;
+  }
+
   function renderWarnings() {
     if (!loadWarnings.length) {
+      el.dataWarningBanner.classList.remove("is-error");
       el.dataWarningBanner.hidden = true;
       el.metaPill.classList.remove("has-warning");
       return;
     }
     el.metaPill.classList.add("has-warning");
+    el.dataWarningBanner.classList.remove("is-error");
     el.dataWarningBanner.hidden = false;
     el.dataWarningBanner.innerHTML =
       `<strong>Data notice (${loadWarnings.length}):</strong> ` +
@@ -1362,6 +1408,7 @@
       });
     };
     wireMulti(el.categoryFacetList, "cat", state.categories, true);
+    wireMulti(el.wineStyleFacetList, "wstyle", state.wineStyles, false);
     wireMulti(el.subcategoryFacetList, "sub", state.subcategories, false);
     wireMulti(el.sizeTierFacetList, "size", state.sizeTiers, false);
     wireMulti(el.statusFacetList, "status", state.statuses, false);
@@ -1422,6 +1469,7 @@
         state.inStoreOnly = true;
         el.inStoreToggle.checked = true;
       } else if (key === "cat") state.categories.delete(val);
+      else if (key === "wstyle") state.wineStyles.delete(val);
       else if (key === "sub") state.subcategories.delete(val);
       else if (key === "size") state.sizeTiers.delete(val);
       else if (key === "status") state.statuses.delete(val);
@@ -1629,6 +1677,12 @@
   }
 
   function init() {
+    window.addEventListener("error", (ev) => {
+      showFatalRuntimeError("Runtime error", ev.error || ev.message);
+    });
+    window.addEventListener("unhandledrejection", (ev) => {
+      showFatalRuntimeError("Unexpected error", ev.reason);
+    });
     applyPrefsObject(readSavedPrefs());
     loadUrlOverrides();
     bindEvents();

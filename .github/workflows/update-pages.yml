@@ -34,13 +34,37 @@ jobs:
           key: we-wine-index-v1
 
       - name: Install Python dependencies
-        run: pip install pandas openpyxl pyarrow requests beautifulsoup4 keenable
+        run: |
+          set -euo pipefail
+          pip install -r requirements.txt
+
+      - name: Syntax & unit tests (pre-update)
+        run: |
+          set -euo pipefail
+          python -m py_compile scripts/update_catalog.py
+          node --check app.js
+          pytest -v
 
       - name: Refresh latest DABS catalog, grounding & store cache
-        run: python scripts/update_catalog.py --out-dir . --max-live-checks 60 --ttl-hours 12 --max-keenable-checks 50 --keenable-ttl-days 30
+        run: |
+          set -euo pipefail
+          python scripts/update_catalog.py \
+            --out-dir . \
+            --max-live-checks 60 \
+            --ttl-hours 12 \
+            --max-keenable-checks 50 \
+            --keenable-ttl-days 30 \
+            --strict \
+            --max-warnings 0
+
+      - name: Validate refreshed catalog contract (post-update)
+        run: |
+          set -euo pipefail
+          pytest -v tests/test_site_integrity.py
 
       - name: Commit updated catalog data
         run: |
+          set -euo pipefail
           if [ -n "$(git status --porcelain data/)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -51,6 +75,8 @@ jobs:
 
       - name: Prepare Pages bundle
         run: |
+          set -euo pipefail
+          rm -rf _site
           mkdir -p _site/data
           cp index.html styles.css app.js _site/
           cp data/catalog.json _site/data/
@@ -66,3 +92,9 @@ jobs:
 
       - name: Deploy to GitHub Pages
         uses: actions/deploy-pages@v4
+
+      - name: Report failure loudly
+        if: failure()
+        run: |
+          echo "::error::Utah DABS update/deploy failed — inspect logs above; Pages deployment aborted." >&2
+          exit 1
