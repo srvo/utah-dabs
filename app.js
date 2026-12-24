@@ -30,13 +30,37 @@
       label: "Salt Lake Area",
       short: "Salt Lake",
       cities: [
-        "salt lake city", "south salt lake", "millcreek", "murray", "holladay",
-        "cottonwood heights", "sandy", "draper", "riverton", "herriman",
-        "taylorsville", "kearns", "magna", "west valley city",
+        "cottonwood heights", "draper", "herriman", "holladay", "kearns",
+        "magna", "midvale", "millcreek", "murray", "riverton",
+        "salt lake city", "sandy", "south jordan", "south salt lake",
+        "taylorsville", "west jordan", "west valley city",
       ],
       store_ids: [],
     },
-    { id: "region:provo", label: "Provo (Store #5)", short: "Provo #5", cities: ["provo"], store_ids: ["0005"] },
+    { id: "region:slc", label: "Salt Lake City", short: "SLC", cities: ["salt lake city"], store_ids: [] },
+    {
+      id: "region:utah_county",
+      label: "Utah County",
+      short: "Utah Co",
+      cities: [
+        "american fork", "lehi", "lindon", "orem", "payson",
+        "pleasant grove", "provo", "saratoga springs", "spanish fork",
+        "springville", "vineyard",
+      ],
+      store_ids: [],
+    },
+    {
+      id: "region:ogden_davis",
+      label: "Ogden & Davis",
+      short: "Ogden/Davis",
+      cities: ["bountiful", "farmington", "layton", "marriott-slaterville", "ogden", "roy", "syracuse"],
+      store_ids: [],
+    },
+    { id: "region:park_city", label: "Park City & Heber", short: "Park City", cities: ["heber city", "park city"], store_ids: [] },
+    { id: "region:northern_utah", label: "Cache & Box Elder", short: "Northern UT", cities: ["brigham city", "logan"], store_ids: [] },
+    { id: "region:southern_utah", label: "Southern Utah", short: "So. Utah", cities: ["cedar city", "hurricane", "saint george"], store_ids: [] },
+    { id: "region:eastern_utah", label: "Eastern Utah (Moab / Price / Vernal)", short: "Eastern UT", cities: ["moab", "price", "vernal"], store_ids: [] },
+    { id: "region:tooele", label: "Tooele Valley", short: "Tooele", cities: ["tooele"], store_ids: [] },
   ];
 
   let allItems = [];
@@ -379,10 +403,19 @@
     return (reg.cities || []).includes(cityLow) || (reg.store_ids || []).includes(storeRow.store);
   }
 
+  function titleCaseCity(s) {
+    return String(s || "")
+      .trim()
+      .toLowerCase()
+      .split("-")
+      .map((part) => part.split(/\s+/).map((w) => (w ? w[0].toUpperCase() + w.slice(1) : "")).join(" "))
+      .join("-");
+  }
+
   function formatOtherLocations(otherRows) {
     const totals = new Map();
     for (const r of otherRows) {
-      const city = String(r.city || "").trim().toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+      const city = titleCaseCity(r.city);
       totals.set(city, (totals.get(city) || 0) + r.qty);
     }
     const ranked = [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -603,7 +636,7 @@
   function availabilityBadge(item) {
     const info = getHomeInfo(state.home);
     if (item.availability === "In Stock Locally") {
-      return `<span class="badge badge-provo"><span class="dot"></span>${escapeHtml(info.short)}: ${item.local_qty}</span>`;
+      return `<span class="badge badge-local"><span class="dot"></span>${escapeHtml(info.short)}: ${item.local_qty}</span>`;
     }
     if (item.availability === "Other Stores Only") {
       return `<span class="badge badge-other"><span class="dot"></span>Other Only (${item.other_stores})</span>`;
@@ -620,7 +653,7 @@
     const availCounts = countBy(base, (it) => it.availability);
     const options = [
       { value: "All", label: "All Products" },
-      { value: "In Stock Locally", label: `In Stock: ${info.short}`, cls: "provo" },
+      { value: "In Stock Locally", label: `In Stock: ${info.short}`, cls: "local" },
       { value: "Other Stores Only", label: "Other Stores Only" },
       { value: "Warehouse / None", label: "Warehouse / None" },
       { value: "Not Checked", label: "Not Yet Checked" },
@@ -812,7 +845,7 @@
     const otherOnly = filtered.filter((it) => it.availability === "Other Stores Only").length;
     el.resultsSummary.innerHTML =
       `<strong>${total.toLocaleString()}</strong> matches` +
-      ` · <span style="color:var(--provo);font-weight:600">${localCount} ${escapeHtml(info.short)}</span>` +
+      ` · <span style="color:var(--local);font-weight:600">${localCount} ${escapeHtml(info.short)}</span>` +
       ` · <span style="color:var(--other);font-weight:600">${otherOnly} Other Only</span>`;
 
     renderKpis(filtered);
@@ -965,7 +998,7 @@
     let storeSectionHtml = "";
     if (!detail || !Array.isArray(detail.stores)) {
       storeSectionHtml = `
-        <div class="provo-box">
+        <div class="local-box">
           <div>
             <strong>${escapeHtml(info.label)} — Not Yet Cached</strong>
             <div class="card-sub">Run the updater or open the official DABS page below for live stock.</div>
@@ -995,12 +1028,12 @@
       };
 
       storeSectionHtml = `
-        <div class="provo-box ${localQty > 0 ? "in-stock" : "out-of-stock"}">
+        <div class="local-box ${localQty > 0 ? "in-stock" : "out-of-stock"}">
           <div>
             <strong>${escapeHtml(info.label)}</strong>
             <div class="card-sub">${localQty > 0 ? `${localRows.length} store${localRows.length === 1 ? "" : "s"} in stock` : "Out of stock locally"} · Checked ${escapeHtml(fmtDate(detail.fetched_at))}</div>
           </div>
-          <span class="provo-qty-big">${localQty}</span>
+          <span class="local-qty-big">${localQty}</span>
         </div>
         <div class="card-sub" style="margin-top:8px">
           Warehouse: <strong>${detail.warehouse_qty ?? 0}</strong> · On Order: <strong>${detail.on_order_qty ?? 0}</strong>
@@ -1011,8 +1044,7 @@
         </div>
         <div style="margin-top:12px">
           <h4>Other Utah Stores (${otherRows.length})</h4>
-          ${renderStoreTable(otherRows.slice(0, 20))}
-          ${otherRows.length > 20 ? `<p class="card-sub">+${otherRows.length - 20} more stores in stock statewide.</p>` : ""}
+          ${renderStoreTable(otherRows)}
         </div>`;
     }
 
@@ -1507,13 +1539,27 @@
       regionById = new Map(regions.map((r) => [r.id, r]));
 
       const storeMap = new Map();
-      for (const det of Object.values(storeDetails)) {
-        for (const s of det?.stores || []) {
-          if (s?.store && !storeMap.has(s.store)) storeMap.set(s.store, s);
+      const registerStore = (s) => {
+        if (!s || !s.store) return;
+        const sid = String(s.store).trim();
+        if (!storeMap.has(sid)) {
+          storeMap.set(sid, {
+            store: sid,
+            name: String(s.name || "").trim(),
+            address: String(s.address || "").trim(),
+            city: titleCaseCity(s.city || ""),
+          });
         }
+      };
+      if (Array.isArray(meta.stores)) meta.stores.forEach(registerStore);
+      for (const det of Object.values(storeDetails)) {
+        for (const s of det?.stores || []) registerStore(s);
       }
       allStoresList = [...storeMap.values()].sort(
-        (a, b) => String(a.city).localeCompare(String(b.city)) || String(a.store).localeCompare(String(b.store))
+        (a, b) =>
+          a.city.localeCompare(b.city) ||
+          (parseInt(a.store, 10) || 999999) - (parseInt(b.store, 10) || 999999) ||
+          a.store.localeCompare(b.store)
       );
 
       sanitizeStateAgainstCatalog();

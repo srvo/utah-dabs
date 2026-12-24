@@ -188,22 +188,22 @@ REGIONS = [
         "label": "Salt Lake Area",
         "short": "Salt Lake",
         "cities": [
-            "salt lake city", "south salt lake", "millcreek", "murray",
-            "holladay", "cottonwood heights", "sandy", "draper", "riverton",
-            "herriman", "taylorsville", "kearns", "magna", "west valley city",
-            "midvale", "west jordan", "south jordan",
+            "cottonwood heights", "draper", "herriman", "holladay", "kearns",
+            "magna", "midvale", "millcreek", "murray", "riverton",
+            "salt lake city", "sandy", "south jordan", "south salt lake",
+            "taylorsville", "west jordan", "west valley city",
         ],
         "store_ids": [],
     },
     {"id": "region:slc", "label": "Salt Lake City", "short": "SLC", "cities": ["salt lake city"], "store_ids": []},
-    {"id": "region:provo", "label": "Provo (Store #5)", "short": "Provo #5", "cities": ["provo"], "store_ids": ["0005"]},
     {
         "id": "region:utah_county",
         "label": "Utah County",
         "short": "Utah Co",
         "cities": [
-            "provo", "orem", "springville", "pleasant grove", "saratoga springs",
-            "american fork", "lehi", "spanish fork", "payson", "lindon", "vineyard",
+            "american fork", "lehi", "lindon", "orem", "payson",
+            "pleasant grove", "provo", "saratoga springs", "spanish fork",
+            "springville", "vineyard",
         ],
         "store_ids": [],
     },
@@ -211,11 +211,47 @@ REGIONS = [
         "id": "region:ogden_davis",
         "label": "Ogden & Davis",
         "short": "Ogden/Davis",
-        "cities": ["ogden", "bountiful", "farmington", "layton", "roy", "syracuse", "marriott-slaterville"],
+        "cities": [
+            "bountiful", "farmington", "layton", "marriott-slaterville",
+            "ogden", "roy", "syracuse",
+        ],
         "store_ids": [],
     },
-    {"id": "region:park_city", "label": "Park City & Heber", "short": "Park City", "cities": ["park city", "heber city"], "store_ids": []},
-    {"id": "region:southern_utah", "label": "Southern Utah", "short": "So. Utah", "cities": ["saint george", "hurricane", "cedar city"], "store_ids": []},
+    {
+        "id": "region:park_city",
+        "label": "Park City & Heber",
+        "short": "Park City",
+        "cities": ["heber city", "park city"],
+        "store_ids": [],
+    },
+    {
+        "id": "region:northern_utah",
+        "label": "Cache & Box Elder",
+        "short": "Northern UT",
+        "cities": ["brigham city", "logan"],
+        "store_ids": [],
+    },
+    {
+        "id": "region:southern_utah",
+        "label": "Southern Utah",
+        "short": "So. Utah",
+        "cities": ["cedar city", "hurricane", "saint george"],
+        "store_ids": [],
+    },
+    {
+        "id": "region:eastern_utah",
+        "label": "Eastern Utah (Moab / Price / Vernal)",
+        "short": "Eastern UT",
+        "cities": ["moab", "price", "vernal"],
+        "store_ids": [],
+    },
+    {
+        "id": "region:tooele",
+        "label": "Tooele Valley",
+        "short": "Tooele",
+        "cities": ["tooele"],
+        "store_ids": [],
+    },
 ]
 REGION_BY_ID = {r["id"]: r for r in REGIONS}
 
@@ -915,10 +951,15 @@ def _match_home_store(row, home_key):
     return (row["city"].strip().lower() in reg["cities"]) or (row["store"] in reg["store_ids"])
 
 
+def _title_case_city(city):
+    s = str(city or "").strip().lower()
+    return "-".join(" ".join(w.capitalize() for w in part.split()) for part in s.split("-"))
+
+
 def _format_other_locations(other_stores):
     city_totals = {}
     for row in other_stores:
-        city_key = row["city"].strip().title()
+        city_key = _title_case_city(row["city"])
         city_totals[city_key] = city_totals.get(city_key, 0) + row["qty"]
     ranked = sorted(city_totals.items(), key=lambda kv: (-kv[1], kv[0]))
     top = [f"{city} ({qty})" for city, qty in ranked[:4]]
@@ -1249,7 +1290,7 @@ def main():
         print(f"Live lookups: {ok} updated, {errs} errors (cache total: {len(store_cache)})")
 
     rows = []
-    slc_in_stock = other_only = provo_in_stock = critic_scored = verified_abv_skus = grounded_skus = 0
+    slc_in_stock = other_only = critic_scored = verified_abv_skus = grounded_skus = 0
     for i in range(len(enriched)):
         sku = enriched["CSC"].iat[i]
         cat_name = enriched["Category"].iat[i]
@@ -1262,8 +1303,6 @@ def main():
         else:
             stores = [r for r in rec.get("stores", []) if isinstance(r, dict) and isinstance(r.get("qty"), int) and r["qty"] > 0]
             summary = summarize_for_region(stores, DEFAULT_HOME_REGION)
-            if summarize_for_region(stores, "region:provo")["home_qty"] > 0:
-                provo_in_stock += 1
             l_qty, l_cnt = summary["home_qty"], summary["home_stores_count"]
             o_cnt, o_qty = summary["other_stores_count"], summary["other_stores_qty"]
             wh_qty = int(rec.get("warehouse_qty", 0))
@@ -1342,6 +1381,23 @@ def main():
         if isinstance(rec, dict)
     }
 
+    store_directory = {}
+    for rec in store_details.values():
+        for s in rec.get("stores", []):
+            if isinstance(s, dict) and s.get("store"):
+                sid = str(s["store"]).strip()
+                if sid not in store_directory:
+                    store_directory[sid] = {
+                        "store": sid,
+                        "name": str(s.get("name", "")).strip(),
+                        "address": str(s.get("address", "")).strip(),
+                        "city": _title_case_city(s.get("city", "")),
+                    }
+    stores_list = sorted(
+        store_directory.values(),
+        key=lambda st: (st["city"].lower(), int(st["store"]) if st["store"].isdigit() else 999999, st["store"]),
+    )
+
     payload = {
         "meta": {
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1360,11 +1416,12 @@ def main():
             "keenable_ttl_days": args.keenable_ttl_days,
             "default_home": DEFAULT_HOME_REGION,
             "slc_in_stock": slc_in_stock,
-            "provo_in_stock": provo_in_stock,
             "other_stores_only": other_only,
+            "total_stores": len(stores_list),
             "cache_ttl_hours": args.ttl_hours,
             "warnings": warnings,
             "regions": REGIONS,
+            "stores": stores_list,
         },
         "columns": EXPORT_COLUMNS,
         "rows": rows,

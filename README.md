@@ -13,7 +13,7 @@ Live site (GitHub Pages): **https://srvo.github.io/utah-dabs/**
 ## Features
 
 - **Faceted catalog search** across 10,300+ Utah DABS SKUs (Category, Subcategory, Size Tier, Price Range, Distribution Status, On Sale / SPA, In-Store Only, Reviews & Grounding).
-- **Salt Lake Area default** with instant switching to Salt Lake City, Provo (#5), Utah County, Ogden & Davis, Park City & Heber, Southern Utah, or any individual store.
+- **Salt Lake Area default** with instant switching across all 9 Utah regions (Salt Lake Area, Salt Lake City, Utah County, Ogden & Davis, Park City & Heber, Cache & Box Elder, Southern Utah, Eastern Utah, Tooele Valley) or any of the 52 individual Utah DABS state stores.
 - **Persistent preferences** saved locally in a browser cookie (`dabs_prefs`, with `localStorage` fallback) and shareable via URL query parameters.
 - **Wine Enthusiast critic matching** with strict country, color, winery-recall, truncated-prefix, and designation guards.
 - **Keenable quick grounding** for bounded, 30-day cached per-SKU ABV verification, domain-aware ratings, direct review URLs, and plain-text excerpts.

@@ -11,9 +11,9 @@
   --accent-dark: #92400e;
   --accent-soft: #fffbeb;
   --accent-border: #fcd34d;
-  --provo: #047857;
-  --provo-bg: #ecfdf5;
-  --provo-border: #a7f3d0;
+  --local: #047857;
+  --local-bg: #ecfdf5;
+  --local-border: #a7f3d0;
   --other: #b45309;
   --other-bg: #fffbeb;
   --other-border: #fde68a;
@@ -357,10 +357,10 @@ button:disabled {
   color: var(--ink);
   font-weight: 600;
 }
-.store-pill-row.provo.active {
-  border-color: var(--provo);
-  background: var(--provo-bg);
-  color: var(--provo);
+.store-pill-row.local.active {
+  border-color: var(--local);
+  background: var(--local-bg);
+  color: var(--local);
 }
 
 .chip-row {
@@ -568,7 +568,7 @@ button:disabled {
   color: var(--ink);
   letter-spacing: -0.01em;
 }
-.kpi-provo { color: var(--provo); }
+.kpi-local { color: var(--local); }
 .kpi-sale { color: var(--sale); }
 
 .search-bar-wrap {
@@ -745,10 +745,10 @@ button:disabled {
   background: currentColor;
   flex-shrink: 0;
 }
-.badge-provo {
-  background: var(--provo-bg);
-  border-color: var(--provo-border);
-  color: var(--provo);
+.badge-local {
+  background: var(--local-bg);
+  border-color: var(--local-border);
+  color: var(--local);
 }
 .badge-other {
   background: var(--other-bg);
@@ -776,7 +776,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 .abv-verified {
-  color: var(--provo);
+  color: var(--local);
   font-weight: 700;
 }
 
@@ -1216,7 +1216,7 @@ button:disabled {
   color: var(--ink-muted);
 }
 
-.provo-box {
+.local-box {
   border-radius: var(--radius-sm);
   padding: 12px 14px;
   border: 1px solid var(--border);
@@ -1226,17 +1226,17 @@ button:disabled {
   justify-content: space-between;
   gap: 10px;
 }
-.provo-box.in-stock {
-  background: var(--provo-bg);
-  border-color: var(--provo-border);
-  color: var(--provo);
+.local-box.in-stock {
+  background: var(--local-bg);
+  border-color: var(--local-border);
+  color: var(--local);
 }
-.provo-box.out-of-stock {
+.local-box.out-of-stock {
   background: var(--other-bg);
   border-color: var(--other-border);
   color: var(--other);
 }
-.provo-qty-big {
+.local-qty-big {
   font-size: 22px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
