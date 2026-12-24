@@ -1,0 +1,6 @@
+data/utah_products.xlsx
+data/we_wine_index.parquet
+_site/
+__pycache__/
+*.pyc
+.DS_Store

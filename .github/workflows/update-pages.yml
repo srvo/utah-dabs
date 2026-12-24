@@ -1,0 +1,68 @@
+name: Update & Deploy Utah DABS GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Daily refresh at 13:15 UTC (morning Mountain Time)
+    - cron: "15 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  update-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache Wine Enthusiast index
+        uses: actions/cache@v4
+        with:
+          path: data/we_wine_index.parquet
+          key: we-wine-index-v1
+
+      - name: Install Python dependencies
+        run: pip install pandas openpyxl pyarrow requests beautifulsoup4 keenable
+
+      - name: Refresh latest DABS catalog, grounding & store cache
+        run: python scripts/update_catalog.py --out-dir . --max-live-checks 60 --ttl-hours 12 --max-keenable-checks 50 --keenable-ttl-days 30
+
+      - name: Commit updated catalog data
+        run: |
+          if [ -n "$(git status --porcelain data/)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/catalog.json data/catalog_meta.json data/dabs_store_cache.json data/keenable_cache.json
+            git commit -m "chore: refresh Utah DABS catalog, store inventory & web grounding"
+            git push
+          fi
+
+      - name: Prepare Pages bundle
+        run: |
+          mkdir -p _site/data
+          cp index.html styles.css app.js _site/
+          cp data/catalog.json _site/data/
+          touch _site/.nojekyll
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Faceted explorer for the official Utah DABS product catalog with Salt Lake Area default, regional store availability, and external rating links.">
+  <title>Utah DABS Catalog — Salt Lake &amp; Statewide Explorer</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="accent-bar" aria-hidden="true"></div>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-kicker" id="brandKicker">Utah DABS · Salt Lake Area</span>
+        <h1 class="brand-title">Utah DABS Catalog Explorer</h1>
+      </div>
+      <div class="header-right">
+        <label class="home-select-wrap" for="homeSelect">
+          <span>Home</span>
+          <select id="homeSelect" aria-label="Home region or store">
+            <option value="region:salt_lake">Salt Lake Area</option>
+          </select>
+        </label>
+        <div class="segmented" role="tablist" aria-label="Store availability quick filter">
+          <button type="button" class="seg-btn active" data-quick-store="All">All</button>
+          <button type="button" class="seg-btn" id="quickLocalBtn" data-quick-store="In Stock Locally">Salt Lake</button>
+          <button type="button" class="seg-btn" data-quick-store="Other Stores Only">Other Only</button>
+        </div>
+        <div class="meta-pill" id="metaPill">Loading catalog…</div>
+      </div>
+    </div>
+  </header>
+
+  <div class="disclaimer-bar" role="note" aria-label="Unofficial project disclaimer">
+    <div class="disclaimer-inner">
+      <strong>Unofficial community explorer</strong> — Not affiliated with or endorsed by Utah DABS or the State of Utah. Prices &amp; inventory are periodic snapshots of public lists and may differ from in-store availability; verify at <a href="https://abs.utah.gov/" target="_blank" rel="noopener noreferrer">abs.utah.gov</a>. 21+ only.
+    </div>
+  </div>
+
+  <main class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Faceted filters">
+      <div class="sidebar-header">
+        <h2>Filters</h2>
+        <div class="sidebar-header-actions">
+          <button type="button" class="btn-link" id="resetFiltersBtn">Reset all</button>
+          <button type="button" class="btn-icon mobile-only" id="closeSidebarBtn" aria-label="Close filters">✕</button>
+        </div>
+      </div>
+
+      <section class="facet-group">
+        <h3 class="facet-title">Store Availability</h3>
+        <div class="facet-list" id="storeFacetList"></div>
+      </section>
+
+      <section class="facet-group">
+        <label class="toggle-row">
+          <input type="checkbox" id="onSaleToggle">
+          <span>On Sale (SPA) only</span>
+          <span class="facet-count" id="onSaleCount">0</span>
+        </label>
+        <label class="toggle-row">
+          <input type="checkbox" id="inStoreToggle" checked>
+          <span>In-Store items only</span>
+          <span class="facet-count" id="inStoreCount">0</span>
+        </label>
+      </section>
+
+      <section class="facet-group">
+        <h3 class="facet-title">Reviews &amp; Grounding</h3>
+        <div class="facet-list" id="criticFacetList"></div>
+      </section>
+
+      <section class="facet-group">
+        <h3 class="facet-title">Category</h3>
+        <div class="facet-list" id="categoryFacetList"></div>
+      </section>
+
+      <section class="facet-group">
+        <h3 class="facet-title">Subcategory</h3>
+        <input type="search" id="subcatSearch" class="facet-search" placeholder="Filter subcategories…">
+        <div class="facet-list facet-scroll" id="subcategoryFacetList"></div>
+      </section>
+
+      <section class="facet-group">
+        <h3 class="facet-title">Size Tier</h3>
+        <div class="facet-list" id="sizeTierFacetList"></div>
+      </section>
+
+      <section class="facet-group">
+        <h3 class="facet-title">Price Range</h3>
+        <div class="chip-row" id="pricePresets">
+          <button type="button" class="preset-chip" data-min="0" data-max="15">&lt;$15</button>
+          <button type="button" class="preset-chip" data-min="15" data-max="30">$15–30</button>
+          <button type="button" class="preset-chip" data-min="30" data-max="60">$30–60</button>
+          <button type="button" class="preset-chip" data-min="60" data-max="120">$60–120</button>
+          <button type="button" class="preset-chip" data-min="120" data-max="">$120+</button>
+        </div>
+        <div class="range-inputs">
+          <label>
+            <span>Min ($)</span>
+            <input type="number" id="minPriceInput" min="0" step="1" placeholder="0" inputmode="decimal">
+          </label>
+          <span class="range-sep">–</span>
+          <label>
+            <span>Max ($)</span>
+            <input type="number" id="maxPriceInput" min="0" step="1" placeholder="Any" inputmode="decimal">
+          </label>
+        </div>
+        <div class="inline-error" id="priceError" hidden></div>
+      </section>
+
+      <section class="facet-group">
+        <h3 class="facet-title">Distribution Status</h3>
+        <div class="facet-list" id="statusFacetList"></div>
+      </section>
+
+      <div class="cookie-note" id="cookieNote">
+        <span id="cookieNoteText">Preferences saved via cookie.</span>
+        <button type="button" class="btn-link" id="clearCookieBtn">Clear saved</button>
+      </div>
+    </aside>
+
+    <div class="backdrop" id="sidebarBackdrop"></div>
+
+    <section class="content">
+      <div class="warning-banner" id="dataWarningBanner" role="status" hidden></div>
+
+      <div class="kpi-strip" id="kpiStrip" aria-label="Filtered view summary">
+        <div class="kpi-card">
+          <span class="kpi-label">Matching Products</span>
+          <span class="kpi-val" id="kpiTotal">—</span>
+        </div>
+        <button type="button" class="kpi-card kpi-interactive" id="kpiLocalBtn" title="Toggle In Stock Locally filter">
+          <span class="kpi-label" id="kpiLocalLabel">Salt Lake In Stock</span>
+          <span class="kpi-val kpi-provo" id="kpiLocal">—</span>
+        </button>
+        <button type="button" class="kpi-card kpi-interactive" id="kpiSaleBtn" title="Toggle On Sale (SPA) filter">
+          <span class="kpi-label">On Sale (SPA)</span>
+          <span class="kpi-val kpi-sale" id="kpiSale">—</span>
+        </button>
+        <div class="kpi-card">
+          <span class="kpi-label">Median Price / Best $/Unit</span>
+          <span class="kpi-val" id="kpiValue">—</span>
+        </div>
+      </div>
+
+      <div class="search-bar-wrap">
+        <button type="button" class="btn-secondary mobile-only" id="openSidebarBtn">Filters</button>
+        <div class="search-input-box">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            id="searchInput"
+            placeholder="Search name, SKU, subcategory, vendor, or tasting notes…"
+            autocomplete="off"
+          >
+          <kbd class="search-kbd" aria-hidden="true">/</kbd>
+          <button type="button" class="btn-clear" id="clearSearchBtn" aria-label="Clear search" hidden>✕</button>
+        </div>
+      </div>
+
+      <div class="active-chips" id="activeChips" aria-label="Active filters"></div>
+
+      <div class="toolbar">
+        <div class="results-summary" id="resultsSummary">Loading catalog…</div>
+        <div class="toolbar-controls">
+          <label class="sort-control">
+            <span>Sort</span>
+            <select id="sortSelect">
+              <option value="price_per_unit">Est $/Unit</option>
+              <option value="critic_score">Critic Score</option>
+              <option value="price">Price ($)</option>
+              <option value="local_qty">Local Qty</option>
+              <option value="other_stores">Other Stores</option>
+              <option value="cal_per_unit">Est Cal/Unit</option>
+              <option value="size_ml">Size (ml)</option>
+              <option value="abv">Est ABV %</option>
+              <option value="name">Name</option>
+            </select>
+          </label>
+          <button type="button" class="btn-secondary btn-dir" id="sortDirBtn" title="Toggle sort direction">↑ Asc</button>
+          <button type="button" class="btn-secondary" id="shareViewBtn" title="Copy shareable link to current view">Share</button>
+          <div class="view-toggle" role="group" aria-label="View mode">
+            <button type="button" class="view-btn active" id="viewCardsBtn" data-view="cards">Cards</button>
+            <button type="button" class="view-btn" id="viewTableBtn" data-view="table">Table</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="resultsContainer" class="results-grid">
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
+      </div>
+
+      <nav class="pagination" id="pagination" aria-label="Pagination"></nav>
+
+      <footer class="site-footer">
+        <p>
+          <strong>Unofficial project</strong> — not affiliated with, endorsed by, or maintained by the Utah Department of Alcoholic Beverage Services (DABS) or the State of Utah.
+          Data auto-discovered from the public
+          <a href="https://abs.utah.gov/shop-products/interactive-product-list/" target="_blank" rel="noopener noreferrer">Utah DABS Product List</a>
+          and
+          <a href="https://webapps2.abc.utah.gov/ProdApps/ProductLocatorCore" target="_blank" rel="noopener noreferrer">ProductLocatorCore</a>.
+          Defaults to <strong>Salt Lake Area</strong>; your selected home region or store and filters are remembered locally via browser cookie (<code>dabs_prefs</code>, with localStorage fallback).
+        </p>
+        <p class="footer-note">
+          Prices, sales, and stock counts are point-in-time snapshots and may lag store shelves — verify before visiting. Utah DABS spreadsheets omit per-SKU proof/ABV and sugar facts. Unless marked <strong>✓</strong> (grounded via <a href="https://keenable.ai" target="_blank" rel="noopener noreferrer">keenable.ai</a>), ABV %, Units (10&nbsp;ml pure ethanol), Cal/Unit, and $/Unit are category-level estimates for comparison only. Wine Enthusiast critic scores come from <code>spawn99/wine-reviews</code> (historic producer/cuvée averages, pre-2018). Quick web grounding adds cached third-party ratings, source links, and plain-text excerpts; all third-party ratings and content belong to their respective publishers. External links open third-party sites in a new tab. 21+ only.
+        </p>
+      </footer>
+    </section>
+  </main>
+
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+  <aside class="drawer" id="detailDrawer" aria-hidden="true" aria-label="Product details">
+    <div class="drawer-header">
+      <div id="drawerTitleWrap"></div>
+      <button type="button" class="btn-icon" id="closeDrawerBtn" aria-label="Close detail drawer">✕</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
