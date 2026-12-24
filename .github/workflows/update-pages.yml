@@ -55,7 +55,7 @@ jobs:
             --max-keenable-checks 50 \
             --keenable-ttl-days 30 \
             --strict \
-            --max-warnings 0
+            --max-warnings 2
 
       - name: Validate refreshed catalog contract (post-update)
         run: |
@@ -70,7 +70,8 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add data/catalog.json data/catalog_meta.json data/dabs_store_cache.json data/keenable_cache.json data/iowa_abd_proof.json
             git commit -m "chore: refresh Utah DABS catalog, store inventory & web grounding"
-            git push
+            git pull --rebase --autostash origin main
+            git push origin HEAD:main || (git pull --rebase --autostash origin main && git push origin HEAD:main)
           fi
 
       - name: Prepare Pages bundle

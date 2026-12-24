@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Faceted explorer for the official Utah DABS product catalog with Salt Lake Area default, regional store availability, and external rating links.">
   <title>Utah DABS Catalog — Salt Lake &amp; Statewide Explorer</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23b45309'/%3E%3Cpath d='M13 6h6v4l4 6v9a2 2 0 0 1-2 2H11a2 2 0 0 1-2-2v-9l4-6V6z' fill='%23fffbeb'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -173,14 +174,14 @@
           <label class="sort-control">
             <span>Sort</span>
             <select id="sortSelect">
-              <option value="price_per_unit">Est $/Unit</option>
-              <option value="critic_score">Critic Score</option>
+              <option value="price_per_unit">$/Unit</option>
+              <option value="critic_score">Score (WE / Web)</option>
               <option value="price">Price ($)</option>
               <option value="local_qty">Local Qty</option>
               <option value="other_stores">Other Stores</option>
-              <option value="cal_per_unit">Est Cal/Unit</option>
+              <option value="cal_per_unit">Cal/Unit</option>
               <option value="size_ml">Size (ml)</option>
-              <option value="abv">Est ABV %</option>
+              <option value="abv">ABV %</option>
               <option value="name">Name</option>
             </select>
           </label>
@@ -225,7 +226,7 @@
   </main>
 
   <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
-  <aside class="drawer" id="detailDrawer" aria-hidden="true" aria-label="Product details">
+  <aside class="drawer" id="detailDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-hidden="true">
     <div class="drawer-header">
       <div id="drawerTitleWrap"></div>
       <button type="button" class="btn-icon" id="closeDrawerBtn" aria-label="Close detail drawer">✕</button>

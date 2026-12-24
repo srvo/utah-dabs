@@ -80,6 +80,7 @@
   let regions = FALLBACK_REGIONS;
   let regionById = new Map(regions.map((r) => [r.id, r]));
   let allStoresList = [];
+  let storeDirectoryById = new Map();
   let persistenceMode = "session"; // "cookie" | "localStorage" | "session"
   let lastTriggerEl = null;
   let loadWarnings = [];
@@ -270,21 +271,28 @@
       dir: state.dir,
       view: state.view,
     });
-    try {
-      document.cookie =
-        `${COOKIE_NAME}=${encodeURIComponent(serialized)}` +
-        `; max-age=${COOKIE_MAX_AGE}; path=/; SameSite=Lax`;
-      if (document.cookie && document.cookie.includes(`${COOKIE_NAME}=`)) {
-        persistenceMode = "cookie";
-        updateCookieNote();
-        return;
+    const encoded = encodeURIComponent(serialized);
+    if (encoded.length <= 3600) {
+      try {
+        document.cookie =
+          `${COOKIE_NAME}=${encoded}` +
+          `; max-age=${COOKIE_MAX_AGE}; path=/; SameSite=Lax`;
+        if (document.cookie && document.cookie.includes(`${COOKIE_NAME}=`)) {
+          persistenceMode = "cookie";
+          updateCookieNote();
+          return;
+        }
+      } catch {
+        // Try localStorage fallback
       }
-    } catch {
-      // Try localStorage fallback
     }
     try {
       localStorage.setItem(STORAGE_KEY, serialized);
       persistenceMode = "localStorage";
+      if (encoded.length > 3600) {
+        updateCookieNote("Preferences saved locally (selection exceeds cookie size limit).");
+        return;
+      }
     } catch {
       persistenceMode = "session";
     }
@@ -442,6 +450,30 @@
     return top.join(", ");
   }
 
+  function getStoreRowsForDetail(det) {
+    if (!det || typeof det !== "object") return null;
+    if (det.qty_by_store && typeof det.qty_by_store === "object") {
+      const rows = [];
+      for (const [sidRaw, qty] of Object.entries(det.qty_by_store)) {
+        if (typeof qty !== "number" || qty <= 0) continue;
+        const sid = String(sidRaw).trim();
+        const meta = storeDirectoryById.get(sid);
+        rows.push({
+          store: sid,
+          name: meta ? meta.name : `STATE STORE #${sid.replace(/^0+/, "") || sid}`,
+          address: meta ? meta.address : "",
+          city: meta ? meta.city : "",
+          qty,
+        });
+      }
+      return rows;
+    }
+    if (Array.isArray(det.stores)) {
+      return det.stores.filter((s) => s && typeof s.qty === "number" && s.qty > 0);
+    }
+    return null;
+  }
+
   function recomputeHomeMetrics() {
     const info = getHomeInfo(state.home);
     el.brandKicker.textContent = `Utah DABS · ${info.label}`;
@@ -450,7 +482,8 @@
 
     for (const item of allItems) {
       const det = storeDetails[item.sku];
-      if (!det || !Array.isArray(det.stores)) {
+      const stores = getStoreRowsForDetail(det);
+      if (stores === null) {
         item.availability = "Not Checked";
         item.local_qty = null;
         item.local_stores = null;
@@ -459,7 +492,6 @@
         item.other_locations = "";
         continue;
       }
-      const stores = det.stores.filter((s) => s && typeof s.qty === "number" && s.qty > 0);
       const localRows = stores.filter((s) => storeMatchesHome(s, state.home));
       const otherRows = stores.filter((s) => !storeMatchesHome(s, state.home));
       const lQty = localRows.reduce((acc, s) => acc + s.qty, 0);
@@ -614,13 +646,18 @@
     const field = state.sort;
     const mult = state.dir === "asc" ? 1 : -1;
     return items.slice().sort((a, b) => {
-      const va = a[field];
-      const vb = b[field];
+      const va = field === "critic_score" ? a._norm_score : a[field];
+      const vb = field === "critic_score" ? b._norm_score : b[field];
       const aNull = va === null || va === undefined || va === "";
       const bNull = vb === null || vb === undefined || vb === "";
       if (aNull && bNull) return a.name.localeCompare(b.name);
       if (aNull) return 1;
       if (bNull) return -1;
+      if (field === "critic_score" && va === vb) {
+        const aWe = a.critic_score !== null ? 1 : 0;
+        const bWe = b.critic_score !== null ? 1 : 0;
+        if (aWe !== bWe) return bWe - aWe;
+      }
       if (typeof va === "string") return va.localeCompare(vb) * mult;
       return (va - vb) * mult;
     });
@@ -1038,7 +1075,7 @@
         <span>${escapeHtml(item.category)} › ${escapeHtml(item.subcategory)}</span>
         <button type="button" class="copy-sku-btn" id="copySkuBtn" data-copy-sku="${escapeHtml(item.sku)}">SKU ${escapeHtml(item.sku)} ⧉</button>
       </div>
-      <h2 class="drawer-title">${escapeHtml(item.name)}</h2>
+      <h2 class="drawer-title" id="drawerTitle">${escapeHtml(item.name)}</h2>
       <div class="card-badges">
         ${availabilityBadge(item)}
         ${item.wine_style ? `<span class="badge badge-style">${escapeHtml(item.wine_style)}</span>` : ""}
@@ -1048,8 +1085,9 @@
       </div>`;
 
     const detail = storeDetails[sku];
+    const stores = getStoreRowsForDetail(detail);
     let storeSectionHtml = "";
-    if (!detail || !Array.isArray(detail.stores)) {
+    if (stores === null) {
       storeSectionHtml = `
         <div class="local-box">
           <div>
@@ -1059,7 +1097,6 @@
           <span class="badge badge-muted">Unchecked</span>
         </div>`;
     } else {
-      const stores = detail.stores.filter((s) => s && typeof s.qty === "number" && s.qty > 0);
       const localRows = stores.filter((s) => storeMatchesHome(s, state.home)).sort((a, b) => b.qty - a.qty);
       const otherRows = stores.filter((s) => !storeMatchesHome(s, state.home)).sort((a, b) => b.qty - a.qty);
       const localQty = localRows.reduce((acc, s) => acc + s.qty, 0);
@@ -1273,6 +1310,16 @@
       obj.web_source = String(obj.web_source || "");
       obj.web_url = safeHttpUrl(obj.web_url);
       obj.web_note = String(obj.web_note || "");
+      let normScore = obj.critic_score;
+      if (normScore === null && obj.web_rating) {
+        const m = String(obj.web_rating).match(/^(\d+(?:\.\d+)?)\s*\/\s*(100|10|5)$/);
+        if (m) {
+          const val = Number(m[1]);
+          const denom = Number(m[2]);
+          if (Number.isFinite(val) && denom > 0) normScore = Math.round((val / denom) * 1000) / 10;
+        }
+      }
+      obj._norm_score = normScore;
       obj._search = `${obj.name} ${obj.sku} ${obj.subcategory} ${obj.vendor} ${obj.tasting_notes} ${obj.critic_match} ${obj.critic_region} ${obj.abv_source} ${obj.wine_style} ${obj.web_source} ${obj.web_note}`.toLowerCase();
       items.push(obj);
     }
@@ -1588,6 +1635,18 @@
       if (e.key === "Escape") {
         closeDrawer();
         closeSidebar();
+      } else if (e.key === "Tab" && el.detailDrawer.classList.contains("open")) {
+        const focusables = [...el.detailDrawer.querySelectorAll('a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])')];
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       } else if (
         e.key === "/" &&
         document.activeElement.tagName !== "INPUT" &&
@@ -1642,6 +1701,7 @@
           (parseInt(a.store, 10) || 999999) - (parseInt(b.store, 10) || 999999) ||
           a.store.localeCompare(b.store)
       );
+      storeDirectoryById = new Map(allStoresList.map((s) => [s.store, s]));
 
       sanitizeStateAgainstCatalog();
       populateHomeSelect();

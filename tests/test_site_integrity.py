@@ -45,6 +45,9 @@ def test_disclaimers_estimate_callouts_and_safe_links():
     assert "Unofficial community explorer" in html
     assert "estimate-legend" in html
     assert 'role="alert"' in html
+    assert 'role="dialog"' in html
+    assert 'aria-modal="true"' in html
+    assert 'rel="icon"' in html
     assert "not affiliated with, endorsed by" in readme.lower()
     # Every target="_blank" anchor in index.html must include rel="noopener noreferrer"
     for tag in re.findall(r"<a\b[^>]*target=\"_blank\"[^>]*>", html):
@@ -72,6 +75,21 @@ def test_no_provo_special_casing():
         assert len(hits) == 1 and '"pleasant grove", "provo", "saratoga springs"' in hits[0], (
             f"Unexpected Provo special-casing in {path.name}: {hits}"
         )
+
+    nb_path = ROOT / "UtahDABS.ipynb"
+    if nb_path.exists():
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        for idx, cell in enumerate(nb.get("cells", [])):
+            src = "".join(cell.get("source", []))
+            for line in src.splitlines():
+                if re.search(r"provo|0005", line, re.I):
+                    assert '"pleasant grove", "provo", "saratoga springs"' in line, (
+                        f"Unexpected Provo special-casing in UtahDABS.ipynb cell {idx}: {line}"
+                    )
+            out_txt = json.dumps(cell.get("outputs", []))
+            assert not re.search(r"provo|0005", out_txt, re.I), (
+                f"Stale Provo reference in UtahDABS.ipynb cell {idx} outputs"
+            )
 
 
 def test_no_hardcoded_secrets():
@@ -142,3 +160,94 @@ def test_catalog_json_contract():
         f"Expected >=90% live stock coverage on mineral whites, got {checked_mineral}/{len(mineral)}"
     )
     assert meta["mineral_white_skus"] == len(mineral)
+
+
+def test_compact_store_details_and_no_junk_ratings():
+    cat_path = ROOT / "data" / "catalog.json"
+    size_mb = cat_path.stat().st_size / (1024 * 1024)
+    assert size_mb < 4.5, f"catalog.json unexpectedly large ({size_mb:.2f} MB); ensure store_details uses compact qty_by_store"
+
+    payload = json.loads(cat_path.read_text(encoding="utf-8"))
+    for sku, det in payload["store_details"].items():
+        assert "qty_by_store" in det and isinstance(det["qty_by_store"], dict), f"Missing compact qty_by_store for {sku}"
+        assert "stores" not in det, f"Legacy verbose stores array still exported for {sku}"
+
+    ci = {c: i for i, c in enumerate(payload["columns"])}
+    junk_sources = {"Knowyourliquor", "Reddit", "Sainsburys", "Samsclub", "Harristeeter", "Empirewine", "Millesima-usa"}
+    bad = [
+        (r[ci["sku"]], r[ci["web_source"]], r[ci["web_rating"]])
+        for r in payload["rows"]
+        if r[ci["web_rating"]] and r[ci["web_source"]] in junk_sources
+    ]
+    assert not bad, f"Junk/retail web ratings found in catalog.json: {bad[:10]}"
+
+
+def test_frontend_js_behavior_in_node():
+    # Load app.js in a minimal Node VM sandbox and verify core hydration, filtering, cookie sanitization, and loud 0-row error
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeEl() {
+  return {
+    textContent: '', innerHTML: '', value: '', checked: false, hidden: false,
+    className: '', title: '', dataset: {},
+    classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+    addEventListener(){}, setAttribute(){}, querySelector(){ return null; },
+    querySelectorAll(){ return []; }, appendChild(){}, focus(){}, remove(){},
+  };
+}
+
+const elMap = {};
+const doc = {
+  cookie: 'dabs_prefs=' + encodeURIComponent(JSON.stringify({ home: 'region:provo', wineStyles: ['White · Mineral & Saline'] })),
+  activeElement: { tagName: 'BODY' },
+  getElementById(id) { return (elMap[id] = elMap[id] || makeEl()); },
+  querySelectorAll() { return []; },
+  createElement() { return makeEl(); },
+  addEventListener() {},
+};
+
+const catalog = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ctx = {
+  console, setTimeout: () => 0, clearTimeout: () => {},
+  requestAnimationFrame: (cb) => cb(),
+  URLSearchParams, CSS: { escape: (s) => s },
+  location: { search: '', pathname: '/', href: 'http://localhost/' },
+  history: { replaceState() {} },
+  localStorage: { getItem(){ return null; }, setItem(){}, removeItem(){} },
+  navigator: { clipboard: { writeText: async () => {} } },
+  window: { addEventListener(){}, scrollTo(){} },
+  document: doc,
+  AbortController,
+  fetch: async () => ({ ok: true, json: async () => catalog }),
+};
+
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+
+setImmediate(() => {
+  try {
+    // 1. Stale region:provo cookie must sanitize back to Salt Lake Area default
+    assert.ok(elMap.brandKicker.textContent.includes('Salt Lake Area'), 'Expected Salt Lake Area default, got: ' + elMap.brandKicker.textContent);
+    // 2. Compact qty_by_store hydration must produce real matching products in Salt Lake Area
+    assert.ok(Number(elMap.kpiTotal.textContent.replace(/,/g, '')) >= 100, 'Expected >=100 mineral whites matched');
+    assert.ok(Number(elMap.kpiLocal.textContent.replace(/,/g, '')) >= 80, 'Expected >=80 mineral whites in stock in Salt Lake Area');
+    // 3. No fatal error banner shown on valid load
+    assert.strictEqual(elMap.dataWarningBanner.hidden, true, 'Unexpected warning banner: ' + elMap.dataWarningBanner.innerHTML);
+    console.log('NODE_BEHAVIOR_OK', elMap.kpiTotal.textContent, elMap.kpiLocal.textContent);
+  } catch (err) {
+    console.error(err);
+    process.exit(1);
+  }
+});
+"""
+    res = subprocess.run(
+        ["node", "-e", node_script, str(ROOT / "app.js"), str(ROOT / "data" / "catalog.json")],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, f"Node behavior test failed:\n{res.stdout}\n{res.stderr}"
+    assert "NODE_BEHAVIOR_OK" in res.stdout

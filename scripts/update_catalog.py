@@ -82,6 +82,19 @@ SECONDARY_DOMAIN_LABELS = {
     "vinonotebook.com": "Vino Notebook",
 }
 LOW_TRUST_RATING_DOMAINS = {"target.com", "totalwine.com", "drizly.com", "instacart.com", "pourreserve.com"}
+RATING_ALLOWED_DOMAINS = set(TRUSTED_DOMAIN_LABELS.keys()) | {
+    "thedailypour.com", "connosr.com", "whiskeyraiders.com", "vinonotebook.com",
+    "wineenthusiast.com", "winespectator.com", "decanter.com", "jebdunnuck.com",
+    "vinous.com", "jamessuckling.com", "robertparker.com",
+}
+ALLOWED_RATING_SOURCES = (
+    set(TRUSTED_DOMAIN_LABELS.values())
+    | {
+        "Daily Pour", "Connosr", "Whiskey Raiders", "Vino Notebook",
+        "Wine Enthusiast", "Wine Spectator", "Wine Advocate", "Decanter",
+        "Vinous", "Jeb Dunnuck", "James Suckling", "Robert Parker",
+    }
+)
 CATEGORY_ABV_BOUNDS = {
     "Beer": (2.0, 18.0),
     "Cider & Fruit Wine": (2.0, 20.0),
@@ -1059,9 +1072,7 @@ def _extract_rating_from_result(domain, snippet):
         if m:
             return f"{int(m.group(1))}/100", "Daily Pour"
 
-    if d in LOW_TRUST_RATING_DOMAINS:
-        return "", ""
-
+    # Named critic quotes are allowed on winery/merchant pages (explicit critic attribution)
     m = re.search(r"\bws\s*([89]\d|100)\b", s, re.IGNORECASE)
     if m:
         return f"{int(m.group(1))}/100", "Wine Spectator"
@@ -1071,6 +1082,11 @@ def _extract_rating_from_result(domain, snippet):
     )
     if m:
         return f"{int(m.group(1))}/100", m.group(2).title()
+
+    # Generic /100 and /5 scores are restricted to the vetted review-domain allowlist only
+    if d not in RATING_ALLOWED_DOMAINS:
+        return "", ""
+
     m = re.search(r"\b([89]\d(?:\.\d)?|100)\s*/\s*100\b", s)
     if m:
         val = float(m.group(1))
@@ -1214,19 +1230,27 @@ def _iowa_tokens(text):
     return alpha, short_alnum, nospace
 
 
+_KNOWN_INITIAL_BRANDS = {("e", "j"), ("b", "b"), ("u", "v")}
+
+
 def _iowa_names_match(ut_name, ia_desc):
     a1, s1, ns1 = _iowa_tokens(ut_name)
     a2, s2, ns2 = _iowa_tokens(ia_desc)
     if a1 & a2:
         return True
-    # Catch compound words like 'rootbeer' vs 'root beer' or 'ej' vs 'e j'
+    # Catch compound words like 'rootbeer' vs 'root beer'
     if any(t in ns2 for t in a1 if len(t) >= 5) or any(t in ns1 for t in a2 if len(t) >= 5):
         return True
-    if not a1 and not a2 and (s1 & s2):
+    # Safe 4+ char prefix match covers Grant's/Grants, Tin Cup/Tincup, Michter's/Michters, D'usse/Dusse
+    if len(ns1) >= 4 and len(ns2) >= 4 and ns1[:4] == ns2[:4]:
         return True
-    # Handle brand initials like "E&J" -> "ej" vs "e j"
-    if len(ns1) >= 2 and ns1[:2] == ns2[:2] and ns1[:2].isalpha():
+    # Short exact numeric/initial token match (e.g., "UV Silver" vs "UV Vodka")
+    if s1 & s2:
         return True
+    # Explicit known 2-letter initial brands (e.g., "E&J" vs "E & J", "B&B" vs "B & B")
+    for p, q in _KNOWN_INITIAL_BRANDS:
+        if ns1.startswith(p + q) and ns2.startswith(p + q):
+            return True
     return False
 
 
@@ -1737,6 +1761,7 @@ def main():
         _k_add(spirit_rem, cap=15)
 
         k_pending = [s for s in k_seed if is_keenable_stale(keenable_cache.get(s), args.keenable_ttl_days)][: args.max_keenable_checks]
+        fatal_errors = []
         if k_pending:
             try:
                 from keenable import Keenable
@@ -1775,19 +1800,28 @@ def main():
                     except Exception as exc:
                         k_errs += 1
                         k_consec += 1
-                        print(f"Warning: Keenable lookup failed for SKU {sku}: {exc}")
+                        print(f"Warning: Keenable lookup failed for SKU {sku}: {exc}", file=sys.stderr)
                         if k_consec >= MAX_CONSECUTIVE_ERRORS:
                             msg = f"Keenable grounding paused after {MAX_CONSECUTIVE_ERRORS} consecutive failures."
                             warnings.append(msg)
-                            print(msg)
+                            fatal_errors.append(msg)
+                            gh_annotate("error", msg)
                             break
                 if k_ok > 0:
                     atomic_write_json(keenable_cache_path, keenable_cache, compact=True)
+                k_attempted = k_ok + k_errs
+                if k_attempted >= 5 and (k_errs / k_attempted) > 0.5:
+                    msg = f"Keenable high failure rate: {k_errs}/{k_attempted} lookups failed (>50%)."
+                    warnings.append(msg)
+                    fatal_errors.append(msg)
+                    gh_annotate("error", msg)
                 print(f"Keenable grounding: {k_ok} updated, {k_errs} errors (cache total: {len(keenable_cache)})")
             except Exception as exc:
                 msg = f"Keenable quick grounding skipped ({exc})."
                 warnings.append(msg)
-                print(f"Warning: {msg}")
+                gh_annotate("warning", msg)
+    else:
+        fatal_errors = []
 
     priority_skus = (
         (enriched.loc[focus_mask, "CSC"].tolist() if args.focus_wine_style else [])
@@ -1819,14 +1853,21 @@ def main():
             except Exception as exc:
                 errs += 1
                 consec += 1
-                print(f"Warning: SKU {sku} lookup failed: {exc}")
+                print(f"Warning: SKU {sku} lookup failed: {exc}", file=sys.stderr)
                 if consec >= MAX_CONSECUTIVE_ERRORS:
                     msg = f"Live store lookup paused after {MAX_CONSECUTIVE_ERRORS} consecutive failures."
                     warnings.append(msg)
-                    print(msg)
+                    fatal_errors.append(msg)
+                    gh_annotate("error", msg)
                     break
         if ok > 0:
             atomic_write_json(cache_path, store_cache, compact=True)
+        dabs_attempted = ok + errs
+        if dabs_attempted >= 5 and (errs / dabs_attempted) > 0.5:
+            msg = f"Live DABS store lookup high failure rate: {errs}/{dabs_attempted} lookups failed (>50%)."
+            warnings.append(msg)
+            fatal_errors.append(msg)
+            gh_annotate("error", msg)
         print(f"Live lookups: {ok} updated, {errs} errors (cache total: {len(store_cache)})")
 
     rows = []
@@ -1896,8 +1937,10 @@ def main():
                         k_kcal_100 = cand_kcal
                 except (TypeError, ValueError):
                     pass
-            web_rating = str(krec.get("web_rating") or "")
-            web_source = str(krec.get("web_source") or "")
+            raw_rating = str(krec.get("web_rating") or "")
+            raw_source = str(krec.get("web_source") or "")
+            web_source = raw_source
+            web_rating = raw_rating if (raw_rating and raw_source in ALLOWED_RATING_SOURCES) else ""
             web_url = str(krec.get("web_url") or "")
             web_note = str(krec.get("web_note") or "")
 
@@ -1948,19 +1991,12 @@ def main():
             abv_source, cal_ver, wine_styles[i],
         ])
 
-    store_details = {
-        sku: {
-            "fetched_at": rec.get("fetched_at"),
-            "warehouse_qty": int(rec.get("warehouse_qty", 0)),
-            "on_order_qty": int(rec.get("on_order_qty", 0)),
-            "stores": rec.get("stores", []),
-        }
-        for sku, rec in store_cache.items()
-        if isinstance(rec, dict)
-    }
-
     store_directory = {}
-    for rec in store_details.values():
+    store_details = {}
+    for sku, rec in store_cache.items():
+        if not isinstance(rec, dict):
+            continue
+        qty_by_store = {}
         for s in rec.get("stores", []):
             if isinstance(s, dict) and s.get("store"):
                 sid = str(s["store"]).strip()
@@ -1971,6 +2007,15 @@ def main():
                         "address": str(s.get("address", "")).strip(),
                         "city": _title_case_city(s.get("city", "")),
                     }
+                qty_val = s.get("qty")
+                if isinstance(qty_val, int) and qty_val > 0:
+                    qty_by_store[sid] = qty_val
+        store_details[sku] = {
+            "fetched_at": rec.get("fetched_at"),
+            "warehouse_qty": int(rec.get("warehouse_qty", 0)),
+            "on_order_qty": int(rec.get("on_order_qty", 0)),
+            "qty_by_store": qty_by_store,
+        }
     stores_list = sorted(
         store_directory.values(),
         key=lambda st: (st["city"].lower(), int(st["store"]) if st["store"].isdigit() else 999999, st["store"]),
@@ -2022,6 +2067,11 @@ def main():
 
     size_mb = os.path.getsize(output_json) / (1024 * 1024)
     print(f"Validated & wrote {output_json} ({size_mb:.2f} MB) | Products: {len(rows):,} | Critic-scored: {critic_scored:,} | Iowa CSC: {iowa_matched_skus:,} | Verified ABV: {verified_abv_skus:,} | Verified Cal: {verified_cal_skus:,} | Grounded: {grounded_skus:,} | Store details: {len(store_details):,} | Warnings: {len(warnings)}")
+
+    if fatal_errors:
+        for fe in fatal_errors:
+            gh_annotate("error", fe)
+        sys.exit(1)
 
     if args.strict and len(warnings) > args.max_warnings:
         gh_annotate(

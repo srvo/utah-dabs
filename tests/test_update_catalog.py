@@ -90,10 +90,18 @@ def test_we_color_separation():
 def test_iowa_abd_three_guards():
     # Name token matching handles punctuation/initials/compounds while catching CSC reuse
     assert uc._iowa_names_match("Jefferson's Reserve Bourbon", "Jeffersons Reserve")
+    assert uc._iowa_names_match("Grant's Family Reserve Scotch", "Grants Blended Scotch")
+    assert uc._iowa_names_match("Tin Cup Bourbon", "Tincup Bourbon Whiskey")
+    assert uc._iowa_names_match("Michter's Us 1 Whiskey Unblended", "Michters US*1 American Whiskey")
     assert uc._iowa_names_match("Dusse Cognac XO", "D'usse XO")
     assert uc._iowa_names_match("E&J Special Reserve VS", "E & J VS Round")
+    assert uc._iowa_names_match("B & B Domaine Liqueur France", "B&B DOM")
+    assert uc._iowa_names_match("Uv Silver Vodka", "UV Vodka PET")
     assert uc._iowa_names_match("99 Rootbeer", "99 Root Beer")
     assert not uc._iowa_names_match("Black Feather American Rye", "Soda Jerk Root Beer Shot Mini")
+    # 2-letter prefix collision must be rejected
+    assert not uc._iowa_names_match("Camarena Tequila", "Captain Morgan")
+    assert not uc._iowa_names_match("Bacardi Superior", "Basil Hayden")
 
     # Straight-spirit guard catches regular classes AND gift sets/special orders
     assert uc._is_straight_unflavored_spirit("Spirits", "GIN - DRY", "Drumshanbo Gunpowder Gin")
@@ -138,8 +146,16 @@ def test_keenable_extractors_and_calorie_physics():
     assert uc._extract_rating_from_result("distiller.com", "Score 84") == ("84/100", "Distiller")
     assert uc._extract_rating_from_result("thedailypour.com", "Raided Score: 82") == ("82/100", "Daily Pour")
     assert uc._extract_rating_from_result("allendalewine.com", "Wine Spectator - ws93 Dense and grippy") == ("93/100", "Wine Spectator")
-    # Big-box retail ratings ignored
+    # Big-box retail, Reddit & spam rating domains rejected by allowlist
     assert uc._extract_rating_from_result("target.com", "4.1 out of 5 stars with 8 reviews") == ("", "")
+    assert uc._extract_rating_from_result("knowyourliquor.com", "Rated 5.00/5 by shoppers") == ("", "")
+    assert uc._extract_rating_from_result("reddit.com", "Potters Crown 95/100 unbelievable") == ("", "")
+    assert uc._extract_rating_from_result("sainsburys.co.uk", "4.90/5 customer rating") == ("", "")
+    assert uc._extract_rating_from_result("samsclub.com", "5.00/5 stars") == ("", "")
+    assert uc._extract_rating_from_result("harristeeter.com", "5/5 customer review") == ("", "")
+    assert uc._extract_rating_from_result("empirewine.com", "4.00/5 rating") == ("", "")
+    # Explicit named critic quotes remain allowed on merchant pages
+    assert uc._extract_rating_from_result("brix26.com", "95 Points James Suckling") == ("95/100", "James Suckling")
 
     # Markdown cleanup in excerpts
     clean = uc._plain_excerpt("### Beefeater\n| **Rating** | **90** |\n|---|---|\n| ABV | 44% |")
@@ -169,3 +185,69 @@ def test_regions_neutrality_and_statewide_coverage():
     covered_cities = {c for r in uc.REGIONS for c in r["cities"]}
     expected_sample = {"salt lake city", "logan", "brigham city", "tooele", "moab", "price", "vernal", "saint george", "park city", "provo", "ogden"}
     assert expected_sample.issubset(covered_cities)
+
+
+def _make_valid_payload():
+    ci = {c: i for i, c in enumerate(uc.EXPORT_COLUMNS)}
+    base_row = [None] * len(uc.EXPORT_COLUMNS)
+    base_row[ci["sku"]] = "004046"
+    base_row[ci["name"]] = "Aberlour A'bunadh"
+    base_row[ci["category"]] = "Spirits"
+    base_row[ci["cal_per_unit"]] = 54.7
+    base_row[ci["abv"]] = 61.5
+    base_row[ci["abv_verified"]] = True
+    base_row[ci["abv_source"]] = "Iowa ABD"
+    base_row[ci["cal_verified"]] = True
+    base_row[ci["wine_style"]] = ""
+    rows = [list(base_row) for _ in range(uc.MIN_EXPECTED_ROWS)]
+    return {
+        "meta": {"total_stores": 52, "warnings": []},
+        "columns": list(uc.EXPORT_COLUMNS),
+        "rows": rows,
+        "store_details": {"004046": {"qty_by_store": {"0001": 5}}},
+    }
+
+
+def test_validate_catalog_payload_fails_loudly():
+    import pytest
+
+    # Happy path passes
+    uc.validate_catalog_payload(_make_valid_payload())
+
+    # Wrong column count
+    bad_cols = _make_valid_payload()
+    bad_cols["columns"].pop()
+    with pytest.raises(RuntimeError, match="Column count mismatch"):
+        uc.validate_catalog_payload(bad_cols)
+
+    # Too few rows
+    bad_rows = _make_valid_payload()
+    bad_rows["rows"] = bad_rows["rows"][:10]
+    with pytest.raises(RuntimeError, match="Too few exported rows"):
+        uc.validate_catalog_payload(bad_rows)
+
+    # Below ethanol calorie floor
+    ci = {c: i for i, c in enumerate(uc.EXPORT_COLUMNS)}
+    bad_cal = _make_valid_payload()
+    bad_cal["rows"][0][ci["cal_per_unit"]] = 30.0
+    with pytest.raises(RuntimeError, match="ethanol calorie floor"):
+        uc.validate_catalog_payload(bad_cal)
+
+    # Invalid 9xxxxx Iowa ABD match
+    bad_ia = _make_valid_payload()
+    bad_ia["rows"][0][ci["sku"]] = "901954"
+    bad_ia["rows"][0][ci["abv_source"]] = "Iowa ABD"
+    with pytest.raises(RuntimeError, match="9xxxxx Iowa ABD"):
+        uc.validate_catalog_payload(bad_ia)
+
+    # Out-of-bounds verified ABV
+    bad_abv = _make_valid_payload()
+    bad_abv["rows"][0][ci["abv"]] = 5.0
+    with pytest.raises(RuntimeError, match="outside category bounds"):
+        uc.validate_catalog_payload(bad_abv)
+
+    # Missing stores
+    bad_stores = _make_valid_payload()
+    bad_stores["meta"]["total_stores"] = 12
+    with pytest.raises(RuntimeError, match=">= 50 Utah DABS stores"):
+        uc.validate_catalog_payload(bad_stores)
