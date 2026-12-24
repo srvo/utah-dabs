@@ -20,6 +20,7 @@
     { value: "92", label: "92+ pts" },
     { value: "95", label: "95+ pts" },
     { value: "abv_verified", label: "Verified ABV Only" },
+    { value: "cal_verified", label: "Verified Calories Only" },
   ];
   const ALLOWED_STORES = new Set([
     "All", "In Stock Locally", "Other Stores Only", "Warehouse / None", "Not Checked",
@@ -530,6 +531,7 @@
       return item.critic_score !== null || Boolean(item.web_rating) || Boolean(item.web_url);
     }
     if (criticMin === "abv_verified") return Boolean(item.abv_verified);
+    if (criticMin === "cal_verified") return Boolean(item.cal_verified);
     if (item.critic_score === null || item.critic_score === undefined) return false;
     if (criticMin === "any") return true;
     return item.critic_score >= Number(criticMin);
@@ -542,8 +544,26 @@
 
   function formatAbvHtml(item) {
     return item.abv_verified
-      ? `<span class="abv-verified" title="Verified ABV from web grounding">${item.abv}% ✓</span>`
-      : `~${item.abv}%`;
+      ? `<span class="abv-verified" title="Verified ABV — ${escapeHtml(item.abv_source || "Verified")}">${item.abv}% ✓</span>`
+      : `<span class="val-est" title="Estimate from category-default ABV (Utah DABS omits per-SKU ABV)">~${item.abv}%</span>`;
+  }
+
+  function formatCalHtml(item) {
+    return item.cal_verified
+      ? `<span class="abv-verified" title="Verified calories (exact zero-carb spirit math or grounded nutrition label)">${item.cal_per_unit} ✓</span>`
+      : `<span class="val-est" title="Estimate from USDA SR Legacy subcategory carb/sugar baseline">~${item.cal_per_unit}</span>`;
+  }
+
+  function formatPpuHtml(item) {
+    return item.abv_verified
+      ? `${fmtMoney(item.price_per_unit)}`
+      : `<span class="val-est" title="Estimate based on category-default ABV">~${fmtMoney(item.price_per_unit)}</span>`;
+  }
+
+  function formatUnitsHtml(item) {
+    return item.abv_verified
+      ? `${item.units}`
+      : `<span class="val-est" title="Estimate based on category-default ABV">~${item.units}</span>`;
   }
 
   function matchesItem(item, excludeFacet) {
@@ -776,7 +796,9 @@
             ? "Has WE Score"
             : state.criticMin === "abv_verified"
               ? "Verified ABV"
-              : `${state.criticMin}+ pts`;
+              : state.criticMin === "cal_verified"
+                ? "Verified Calories"
+                : `${state.criticMin}+ pts`;
       add(criticLabel, "critic");
     }
     if (state.onSaleOnly) add("On Sale (SPA)", "onSaleOnly");
@@ -871,6 +893,7 @@
               <th class="num">${escapeHtml(info.short)} Qty</th>
               <th class="num">Other Stores</th>
               <th class="num">$/Unit</th>
+              <th class="num">Cal/Unit</th>
               <th class="num">ABV</th>
             </tr>
           </thead>
@@ -896,7 +919,8 @@
                 <td>${availabilityBadge(it)}</td>
                 <td class="num">${it.local_qty !== null ? it.local_qty : "—"}</td>
                 <td class="num">${it.other_stores !== null ? it.other_stores : "—"}</td>
-                <td class="num">${fmtMoney(it.price_per_unit)}</td>
+                <td class="num">${formatPpuHtml(it)}</td>
+                <td class="num">${formatCalHtml(it)}</td>
                 <td class="num">${formatAbvHtml(it)}</td>
               </tr>`
               )
@@ -927,8 +951,8 @@
           ${it.tasting_notes ? `<p class="card-note">${escapeHtml(it.tasting_notes)}</p>` : ""}
           ${it.other_locations ? `<div class="card-locations">Elsewhere: ${escapeHtml(it.other_locations)}</div>` : ""}
           <div class="card-metrics">
-            <div class="metric"><span class="metric-label">${it.abv_verified ? "$/Unit" : "Est $/Unit"}</span><span class="metric-val">${fmtMoney(it.price_per_unit)}</span></div>
-            <div class="metric"><span class="metric-label">Est Cal/Unit</span><span class="metric-val">${it.cal_per_unit}</span></div>
+            <div class="metric"><span class="metric-label">${it.abv_verified ? "$/Unit" : "Est $/Unit"}</span><span class="metric-val">${formatPpuHtml(it)}</span></div>
+            <div class="metric"><span class="metric-label">${it.cal_verified ? "Cal/Unit" : "Est Cal/Unit"}</span><span class="metric-val">${formatCalHtml(it)}</span></div>
             <div class="metric"><span class="metric-label">${it.abv_verified ? "Verified ABV" : "Est ABV"}</span><span class="metric-val">${formatAbvHtml(it)}</span></div>
           </div>
         </button>`
@@ -1056,10 +1080,17 @@
       </div>
       <div class="metric-strip">
         <div class="metric-box"><span class="metric-label">${item.abv_verified ? "Verified ABV" : "Est ABV"}</span><span class="metric-val">${formatAbvHtml(item)}</span></div>
-        <div class="metric-box"><span class="metric-label">${item.abv_verified ? "Units" : "Est Units"}</span><span class="metric-val">${item.units}</span></div>
-        <div class="metric-box"><span class="metric-label">Est Cal/Unit</span><span class="metric-val">${item.cal_per_unit}</span></div>
-        <div class="metric-box"><span class="metric-label">${item.abv_verified ? "$/Unit" : "Est $/Unit"}</span><span class="metric-val">${fmtMoney(item.price_per_unit)}</span></div>
+        <div class="metric-box"><span class="metric-label">${item.abv_verified ? "Units" : "Est Units"}</span><span class="metric-val">${formatUnitsHtml(item)}</span></div>
+        <div class="metric-box"><span class="metric-label">${item.cal_verified ? "Cal/Unit" : "Est Cal/Unit"}</span><span class="metric-val">${formatCalHtml(item)}</span></div>
+        <div class="metric-box"><span class="metric-label">${item.abv_verified ? "$/Unit" : "Est $/Unit"}</span><span class="metric-val">${formatPpuHtml(item)}</span></div>
       </div>
+      ${
+        item.abv_verified && item.cal_verified
+          ? `<div class="estimate-callout is-verified"><strong>✓ Verified ABV</strong> (${escapeHtml(item.abv_source === "Iowa ABD" ? "Iowa ABD · NABCA CSC" : item.abv_source)}) &amp; <strong>✓ Verified calories</strong> (exact zero-carb spirit math or grounded nutrition label). Units and $/Unit are calculated from verified ABV.</div>`
+          : item.abv_verified
+            ? `<div class="estimate-callout"><strong>✓ Verified ABV</strong> (${escapeHtml(item.abv_source === "Iowa ABD" ? "Iowa ABD · NABCA CSC" : item.abv_source)}) — Units &amp; $/Unit are calculated from verified ABV. <strong>~ Estimate:</strong> Calories use a USDA SR Legacy subcategory carb/sugar baseline (Utah DABS does not publish nutrition facts).</div>`
+            : `<div class="estimate-callout"><strong>~ Estimate:</strong> ABV, Units, Cal/Unit, and $/Unit are estimates from category ABV defaults and USDA SR Legacy subcategory baselines — Utah DABS does not publish per-SKU ABV or calorie facts.</div>`
+      }
       ${
         item.web_rating || item.web_note || item.web_url || item.abv_verified
           ? `<div class="drawer-section">
@@ -1206,11 +1237,13 @@
       obj.critic_region = String(obj.critic_region || "");
       obj.critic_note = String(obj.critic_note || "");
       obj.abv_verified = Boolean(obj.abv_verified);
+      obj.abv_source = String(obj.abv_source || "");
+      obj.cal_verified = Boolean(obj.cal_verified);
       obj.web_rating = String(obj.web_rating || "");
       obj.web_source = String(obj.web_source || "");
       obj.web_url = safeHttpUrl(obj.web_url);
       obj.web_note = String(obj.web_note || "");
-      obj._search = `${obj.name} ${obj.sku} ${obj.subcategory} ${obj.vendor} ${obj.tasting_notes} ${obj.critic_match} ${obj.critic_region} ${obj.web_source} ${obj.web_note}`.toLowerCase();
+      obj._search = `${obj.name} ${obj.sku} ${obj.subcategory} ${obj.vendor} ${obj.tasting_notes} ${obj.critic_match} ${obj.critic_region} ${obj.abv_source} ${obj.web_source} ${obj.web_note}`.toLowerCase();
       items.push(obj);
     }
     return { items, skipped };
@@ -1569,12 +1602,12 @@
       updateCookieNote();
       renderWarnings();
 
-      const groundedCount = Number(meta.grounded_skus) || allItems.filter((it) => it.web_rating || it.web_url || it.abv_verified).length;
+      const verifiedAbvCount = Number(meta.verified_abv_skus) || allItems.filter((it) => it.abv_verified).length;
       el.metaPill.textContent =
         `${meta.source_filename || "Utah DABS"} · ` +
         `${allItems.length.toLocaleString()} items · ` +
         `${Object.keys(storeDetails).length} checked` +
-        (groundedCount > 0 ? ` · ${groundedCount} grounded` : "");
+        (verifiedAbvCount > 0 ? ` · ${verifiedAbvCount.toLocaleString()} ABV✓` : "");
       el.metaPill.title = `Generated ${fmtDate(meta.generated_at)} (store cache TTL ${meta.cache_ttl_hours || 12}h)`;
 
       render({ persist: false });

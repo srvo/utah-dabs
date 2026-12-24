@@ -779,6 +779,35 @@ button:disabled {
   color: var(--local);
   font-weight: 700;
 }
+.val-est {
+  color: var(--ink-secondary);
+}
+.estimate-legend {
+  margin-bottom: 12px;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+.estimate-callout {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+.estimate-callout.is-verified {
+  border-style: solid;
+  border-color: var(--local-border);
+  background: var(--local-bg);
+  color: #065f46;
+}
 
 .web-grounding-card {
   display: flex;

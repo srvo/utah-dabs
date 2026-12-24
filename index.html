@@ -140,7 +140,7 @@
           <span class="kpi-val kpi-sale" id="kpiSale">—</span>
         </button>
         <div class="kpi-card">
-          <span class="kpi-label">Median Price / Best $/Unit</span>
+          <span class="kpi-label">Median Price / Best Est $/Unit</span>
           <span class="kpi-val" id="kpiValue">—</span>
         </div>
       </div>
@@ -188,6 +188,10 @@
         </div>
       </div>
 
+      <div class="estimate-legend" role="note">
+        <span class="abv-verified">✓ Verified</span> = official Iowa ABD proof, grounded label, or exact zero-carb spirit math &nbsp;·&nbsp; <span class="val-est">~ Est.</span> = category ABV or USDA SR Legacy subcategory estimate (Utah DABS omits per-SKU ABV &amp; calories)
+      </div>
+
       <div id="resultsContainer" class="results-grid">
         <div class="skeleton-card" aria-hidden="true"></div>
         <div class="skeleton-card" aria-hidden="true"></div>
@@ -209,7 +213,7 @@
           Defaults to <strong>Salt Lake Area</strong>; your selected home region or store and filters are remembered locally via browser cookie (<code>dabs_prefs</code>, with localStorage fallback).
         </p>
         <p class="footer-note">
-          Prices, sales, and stock counts are point-in-time snapshots and may lag store shelves — verify before visiting. Utah DABS spreadsheets omit per-SKU proof/ABV and sugar facts. Unless marked <strong>✓</strong> (grounded via <a href="https://keenable.ai" target="_blank" rel="noopener noreferrer">keenable.ai</a>), ABV %, Units (10&nbsp;ml pure ethanol), Cal/Unit, and $/Unit are category-level estimates for comparison only. Wine Enthusiast critic scores come from <code>spawn99/wine-reviews</code> (historic producer/cuvée averages, pre-2018). Quick web grounding adds cached third-party ratings, source links, and plain-text excerpts; all third-party ratings and content belong to their respective publishers. External links open third-party sites in a new tab. 21+ only.
+          Prices, sales, and stock counts are point-in-time snapshots and may lag store shelves — verify before visiting. Utah DABS spreadsheets omit per-SKU proof/ABV and sugar facts. Verified ABV (<strong>✓</strong>) comes from official <strong>Iowa ABD Open Data</strong> (exact 6-digit NABCA CSC match) or web grounding via <a href="https://keenable.ai" target="_blank" rel="noopener noreferrer">keenable.ai</a>. Calories are exact for zero-carb straight spirits with verified ABV or serving-normalized grounded nutrition labels; remaining items use subcategory carb/sugar baselines from <strong>USDA FoodData Central (SR Legacy)</strong>. Wine Enthusiast critic scores come from <code>spawn99/wine-reviews</code> (historic producer/cuvée averages, pre-2018). All third-party ratings and content belong to their respective publishers. External links open third-party sites in a new tab. 21+ only.
         </p>
       </footer>
     </section>

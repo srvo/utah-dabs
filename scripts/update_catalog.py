@@ -23,6 +23,7 @@ import re
 import tempfile
 import time
 import unicodedata
+import zipfile
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlparse
 
@@ -33,6 +34,9 @@ from bs4 import BeautifulSoup
 DISCOVERY_URL = "https://abs.utah.gov/shop-products/interactive-product-list/"
 FALLBACK_EXCEL_URL = "https://abs.utah.gov/wp-content/uploads/Dec2026ProductListFY27_P5.xlsx"
 DABS_BASE = "https://webapps2.abc.utah.gov/ProdApps/ProductLocatorCore"
+IOWA_ABD_URL = "https://idh-be.iowa.gov/api/v1/datasets/1029/rows.csv"
+IOWA_ABD_TTL_DAYS = 30
+ETHANOL_KCAL_PER_ML = 0.789 * 6.93
 WE_SPLITS = [
     "https://huggingface.co/datasets/spawn99/wine-reviews/resolve/main/data/train-00000-of-00001.parquet",
     "https://huggingface.co/datasets/spawn99/wine-reviews/resolve/main/data/validation-00000-of-00001.parquet",
@@ -302,7 +306,45 @@ EXPORT_COLUMNS = [
     "other_locations", "tasting_notes",
     "critic_score", "critic_reviews", "critic_match", "critic_region", "critic_note",
     "abv_verified", "web_rating", "web_source", "web_url", "web_note",
+    "abv_source", "cal_verified",
 ]
+
+_STRAIGHT_SPIRIT_CLASS_PREFIXES = (
+    "GIN - DRY", "VODKA - BASIC", "VODKA - DOMESTIC", "VODKA - IMPORTED",
+    "WHISKEY - BOURBON", "WHISKEY - SCOTCH", "WHISKEY - RYE",
+    "WHISKEY - CANADIAN", "WHISKEY - IRISH", "WHISKEY - SINGLE MALT",
+    "WHISKEY - TENNESSEE", "TEQUILA - SILVER", "TEQUILA - REPOSADO",
+    "TEQUILA - ANEJO", "TEQUILA - BLANCO", "BRANDY - COGNAC",
+    "BRANDY - ARMAGNAC", "RUM - WHITE", "RUM - GOLD", "RUM - DARK",
+)
+_LOW_PROOF_OR_FLAVOR_KW = (
+    "soju", "buzzballz", "margarita", "cocktail", "cream", "nog", "rtd",
+    "spritz", "seltzer", "moonshine", "flavored", "flav ", "spiced",
+    "coconut", "mango", "peach", "berry", "cherry", "banana", "pineapple",
+    "apple", "honey", "fire", "cinnamon", "liqueur", "vanilla", "caramel",
+    "butterscotch", "chocolate", "coffee", "peanut", "melon", "lime", "lemon",
+    "orange", "grapefruit", "watermelon", "strawberry", "raspberry", "espresso",
+    "salted", "mint", "ginger", "root beer", "rootbeer", "cola", "sour",
+)
+_IOWA_STOPWORDS = {
+    "the", "and", "with", "for", "old", "single", "double", "reserve", "reserva",
+    "riserva", "estate", "select", "edition", "limited", "special", "classic",
+    "original", "bottle", "pack", "gift", "set", "glass", "glasses", "shot",
+    "shots", "round", "pet", "use", "code", "disco", "min", "mini", "yr", "yrs",
+    "year", "years", "straight", "small", "batch", "cask", "barrel", "proof",
+    "whiskey", "whisky", "bourbon", "scotch", "vodka", "gin", "rum", "tequila",
+    "brandy", "cognac", "liqueur", "schnapps", "flavored", "spiced", "aged",
+}
+_CAL_SERVING_OZ_ML = {
+    "1": 29.57, "1.0": 29.57, "1.5": 44.36, "2": 59.15, "4": 118.29,
+    "5": 147.87, "6": 177.44, "8": 236.59, "12": 354.88, "16": 473.18, "19.2": 567.81,
+}
+_CAL_MAX_NON_ALC_100ML = {
+    "Beer": 60.0, "Cider & Fruit Wine": 80.0, "Premixed / FMB": 150.0,
+    "Special Order DSD": 120.0, "Wine": 90.0, "Dessert & Fortified Wine": 140.0,
+    "Sake": 60.0, "Spirits": 70.0, "Liqueurs & Schnapps": 260.0,
+    "Cream Liqueurs": 300.0, "Other": 180.0,
+}
 
 
 def safe_load_json(path, default):
@@ -886,7 +928,266 @@ def is_keenable_stale(rec, ttl_days=30):
         return True
 
 
-def extract_grounding_from_results(product_name, category, results):
+_EXPLICIT_STRAIGHT_SPIRIT_NAME_KW = (
+    "tequila", "reposado", "anejo", "añejo", "blanco", "mezcal",
+    "bourbon", "scotch", "single malt", "rye", "whiskey", "whisky",
+    "vodka", "gin", "cognac", "armagnac",
+)
+
+
+def _is_straight_unflavored_spirit(category, class_name, name):
+    if category != "Spirits":
+        return False
+    cl = str(class_name or "").upper()
+    nm = str(name or "").lower()
+    if any(k in nm for k in _LOW_PROOF_OR_FLAVOR_KW):
+        return False
+    if any(k in cl for k in ("FLAVORED", "SPICED", "LIQUEUR", "CREAM", "PREMIXED")):
+        return False
+    if cl.startswith(_STRAIGHT_SPIRIT_CLASS_PREFIXES):
+        return True
+    if cl in (
+        "GIFT SETS - SPIRITS", "SPECIAL ORDERS - SPIRITS",
+        "ALLOCATED SPIRIT", "SPIRIT OFFER",
+    ):
+        return any(k in nm for k in _EXPLICIT_STRAIGHT_SPIRIT_NAME_KW)
+    if cl in ("RUM - DOMESTIC", "RUM - IMPORTED", "BRANDY - BASIC", "WHISKEY - MISC IMPORTED", "TEQUILA - MISC"):
+        return not any(k in nm for k in ("flav", "spic", "soju", "buzzballz", "cream", "nog", "rita", "cocktail"))
+    return False
+
+
+def estimate_non_alc_kcal_100ml(category, class_name, div_name, name):
+    """Return (non_alc_kcal_per_100ml, is_zero_carb_spirit) calibrated to USDA SR Legacy."""
+    cl = str(class_name or "").upper()
+    dv = str(div_name or "").upper()
+    nm = str(name or "").lower()
+
+    if category == "Spirits":
+        if "zero sugar" in nm:
+            return (0.0, False)
+        if "soju" in nm:
+            return (20.0, False)
+        if _is_straight_unflavored_spirit(category, class_name, name):
+            return (0.0, True)
+        if any(k in nm for k in (
+            "coconut", "honey", "fire", "cinnamon", "cream", "caramel", "vanilla",
+            "butterscotch", "maple", "nog", "chocolate", "coffee", "peanut",
+            "peach", "mango", "berry", "banana", "apple", "melon", "cherry",
+        )):
+            return (35.0, False)
+        return (22.0, False)
+
+    if category == "Wine":
+        is_spark = "SPARKLING" in cl or "CHAMPAGNE" in dv or "PROSECCO" in cl or "CAVA" in cl
+        if is_spark:
+            if any(k in (nm + " " + cl.lower()) for k in ("moscato", "spumante", "demi-sec", "demi sec", "asti")):
+                return (30.0, False)
+            if any(k in (nm + " " + cl.lower()) for k in ("extra dry", "prosecco")):
+                return (16.0, False)
+            return (7.0, False)
+        if any(k in cl for k in ("LATE HARVEST", "SAUTERNES")):
+            return (55.0, False)
+        if any(k in (nm + " " + cl.lower()) for k in ("moscato", "white zinfandel", "sweet")):
+            return (30.0, False)
+        if any(k in cl for k in ("ROSE", "BLUSH", "RIESLING", "ORANGE")) or "BLUSH & ROSE" in dv or any(
+            k in nm for k in ("riesling", "gewurz", "chenin", "rosé", "rose")
+        ):
+            return (16.0, False)
+        if "WHITE" in dv or "WHITE" in cl or any(k in cl for k in ("CHARDONNAY", "SAUVIGNON BLANC", "PINOT GRIS", "PINOT GRIGIO")):
+            return (9.0, False)
+        return (10.5, False)
+
+    if category == "Dessert & Fortified Wine":
+        if "dry" in cl.lower() or "dry vermouth" in nm or "sercial" in nm:
+            return (18.0, False)
+        return (55.0, False)
+
+    if category == "Sake":
+        return (20.0, False)
+
+    if category == "Cider & Fruit Wine":
+        if "FRUIT" in cl and "CIDER" not in cl:
+            return (55.0, False)
+        if "dry" in nm:
+            return (12.0, False)
+        return (24.0, False)
+
+    if category == "Beer":
+        if any(k in nm for k in ("light", "lite", "ultra", "zero", "low carb", "michelob")):
+            return (6.5, False)
+        if any(k in cl for k in ("IPA", "HEAVY", "PORTER", "STOUT", "BELGIAN", "RED, AMBER, BROWN", "BITTER", "ESB")) or any(
+            k in nm for k in ("ipa", "stout", "porter", "double", "imperial", "bock", "barleywine", "tripel", "dubbel")
+        ):
+            return (22.0, False)
+        return (14.5, False)
+
+    if category in ("Premixed / FMB", "Special Order DSD"):
+        if any(k in nm for k in ("seltzer", "vodka soda", "tequila soda", "high noon", "white claw", "truly", "nutrl", "ranch water", "zero sugar")):
+            return (4.0, False)
+        if any(k in nm for k in ("colada", "cream", "mudslide", "nog", "white russian")):
+            return (110.0, False)
+        return (65.0, False)
+
+    if category == "Cream Liqueurs":
+        return (210.0, False)
+
+    if category == "Liqueurs & Schnapps":
+        if any(k in (nm + " " + cl.lower()) for k in ("coffee", "kahlua", "chocolate", "cacao", "cocoa", "mocha", "creme de")):
+            return (165.0, False)
+        return (120.0, False)
+
+    return (15.0, False)
+
+
+def _iowa_tokens(text):
+    s = re.sub(r"['’]", "", str(text or "").lower())
+    s = re.sub(r"[&/\-]", " ", s)
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    nospace = s.replace(" ", "")
+    alpha = {t for t in s.split() if len(t) >= 3 and not t.isdigit() and t not in _IOWA_STOPWORDS}
+    short_alnum = {t for t in s.split() if len(t) == 2 and t not in _IOWA_STOPWORDS}
+    return alpha, short_alnum, nospace
+
+
+def _iowa_names_match(ut_name, ia_desc):
+    a1, s1, ns1 = _iowa_tokens(ut_name)
+    a2, s2, ns2 = _iowa_tokens(ia_desc)
+    if a1 & a2:
+        return True
+    # Catch compound words like 'rootbeer' vs 'root beer' or 'ej' vs 'e j'
+    if any(t in ns2 for t in a1 if len(t) >= 5) or any(t in ns1 for t in a2 if len(t) >= 5):
+        return True
+    if not a1 and not a2 and (s1 & s2):
+        return True
+    # Handle brand initials like "E&J" -> "ej" vs "e j"
+    if len(ns1) >= 2 and ns1[:2] == ns2[:2] and ns1[:2].isalpha():
+        return True
+    return False
+
+
+def _is_iowa_stale(cache, ttl_days=IOWA_ABD_TTL_DAYS):
+    if not isinstance(cache, dict) or not cache.get("fetched_at") or not isinstance(cache.get("items"), dict):
+        return True
+    try:
+        fetched = datetime.fromisoformat(str(cache["fetched_at"]).replace("Z", "+00:00"))
+        if fetched.tzinfo is None:
+            fetched = fetched.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - fetched) > timedelta(days=ttl_days)
+    except ValueError:
+        return True
+
+
+def load_or_fetch_iowa_abd(cache_path, utah_df, warnings, sess, skip=False, ttl_days=IOWA_ABD_TTL_DAYS):
+    cached = safe_load_json(cache_path, {})
+    if skip:
+        return cached.get("items", {}) if isinstance(cached.get("items"), dict) else {}
+    if not _is_iowa_stale(cached, ttl_days):
+        return cached.get("items", {})
+
+    print(f"Downloading Iowa ABD liquor products proof data: {IOWA_ABD_URL}")
+    try:
+        r = request_with_retry(sess, IOWA_ABD_URL, timeout=45, retries=3)
+        raw = r.content
+        if raw.startswith(b"PK\x03\x04"):
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                csv_name = next(n for n in z.namelist() if n.lower().endswith(".csv"))
+                ia = pd.read_csv(z.open(csv_name), dtype=str)
+        else:
+            ia = pd.read_csv(io.BytesIO(raw), dtype=str)
+        for col in ("item_no", "im_desc", "proof"):
+            if col not in ia.columns:
+                raise ValueError(f"Iowa ABD CSV missing required column '{col}'")
+
+        ia["csc6"] = ia["item_no"].fillna("").str.strip().str.zfill(6)
+        ia["proof_num"] = pd.to_numeric(ia["proof"], errors="coerce")
+        ia = ia[ia["proof_num"].notna() & (ia["proof_num"] > 0) & ia["csc6"].str.startswith("0")]
+        ia_by_csc = ia.drop_duplicates("csc6", keep="first").set_index("csc6")
+
+        items = {}
+        rejected_name = rejected_typo = 0
+        for sku, name, cat, cls_name in zip(
+            utah_df["CSC"], utah_df["Description"], utah_df["Category"], utah_df["Class name"]
+        ):
+            csc6 = str(sku).strip().zfill(6)
+            # Guard 1: NABCA range only (000001-099999)
+            if not csc6.startswith("0") or csc6 not in ia_by_csc.index:
+                continue
+            row = ia_by_csc.loc[csc6]
+            ia_desc = str(row.get("im_desc", "") or "").strip()
+            proof = float(row["proof_num"])
+            # Guard 2: Normalized brand/product name token verification
+            if not _iowa_names_match(name, ia_desc):
+                rejected_name += 1
+                continue
+            # Guard 3: Straight-spirit proof typo guard (catches ABV entered in proof column)
+            if _is_straight_unflavored_spirit(cat, cls_name, name) and proof < 60.0:
+                rejected_typo += 1
+                continue
+            abv = round(proof / 2.0, 1)
+            if _valid_abv(abv, cat) is None:
+                rejected_typo += 1
+                continue
+            items[csc6] = {
+                "proof": round(proof, 1),
+                "abv": abv,
+                "desc": ia_desc[:60],
+                "age": str(row.get("age", "") or "").strip()[:12],
+                "upc": str(row.get("upc", "") or "").strip()[:20],
+            }
+
+        payload = {
+            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "source_url": IOWA_ABD_URL,
+            "matched_count": len(items),
+            "rejected_name_mismatch": rejected_name,
+            "rejected_proof_typo": rejected_typo,
+            "items": items,
+        }
+        atomic_write_json(cache_path, payload, compact=True)
+        print(f"Iowa ABD exact-CSC proof cache: {len(items):,} matched ({rejected_name} name-mismatch rejected, {rejected_typo} proof-typo rejected)")
+        return items
+    except Exception as exc:
+        msg = f"Iowa ABD proof refresh failed ({exc}); using cached file if available."
+        warnings.append(msg)
+        print(f"Warning: {msg}")
+        return cached.get("items", {}) if isinstance(cached.get("items"), dict) else {}
+
+
+def _extract_kcal_per_100ml(text, abv_pct, category, size_ml):
+    """Extract serving-normalized kcal/100ml only when explicit serving size is stated."""
+    if not text:
+        return None
+    s = str(text)
+    candidates = []
+
+    for m in re.finditer(r"\b(\d{2,4})\s*(?:cal(?:ories)?|kcal)\b[^.\n]{0,40}?\b(?:per\s*)?(19\.2|16|12|8|6|5|4|2|1\.5|1\.0|1)\s*(?:fl\.?\s*)?oz\b", s, re.IGNORECASE):
+        oz = m.group(2)
+        if oz in _CAL_SERVING_OZ_ML:
+            candidates.append(float(m.group(1)) / (_CAL_SERVING_OZ_ML[oz] / 100.0))
+    for m in re.finditer(r"\b(?:per\s*)?(19\.2|16|12|8|6|5|4|2|1\.5|1\.0|1)\s*(?:fl\.?\s*)?oz\b[^.\n]{0,30}?\b(\d{2,4})\s*(?:cal(?:ories)?|kcal)\b", s, re.IGNORECASE):
+        oz = m.group(1)
+        if oz in _CAL_SERVING_OZ_ML:
+            candidates.append(float(m.group(2)) / (_CAL_SERVING_OZ_ML[oz] / 100.0))
+    for m in re.finditer(r"\b(\d{2,4})\s*(?:cal(?:ories)?|kcal)\b[^.\n]{0,25}?\bper\s*100\s*ml\b", s, re.IGNORECASE):
+        candidates.append(float(m.group(1)))
+    if category in ("Beer", "Cider & Fruit Wine", "Premixed / FMB"):
+        serving_ml = float(size_ml) if (size_ml and 330 <= size_ml <= 473) else 354.88
+        for m in re.finditer(r"\b(\d{2,4})\s*(?:cal(?:ories)?|kcal)\b[^.\n]{0,25}?\bper\s*(?:can|bottle|serving)\b", s, re.IGNORECASE):
+            candidates.append(float(m.group(1)) / (serving_ml / 100.0))
+
+    if not candidates:
+        return None
+    abv_val = float(abv_pct) if abv_pct is not None else CATEGORY_ESTIMATES.get(category, (13.0, 15.0))[0]
+    eth_kcal_100 = abv_val * ETHANOL_KCAL_PER_ML
+    lo = max(15.0, eth_kcal_100 * 0.90)
+    hi = eth_kcal_100 + _CAL_MAX_NON_ALC_100ML.get(category, 180.0)
+    for kcal_100 in candidates:
+        if lo <= kcal_100 <= hi:
+            return round(kcal_100, 1)
+    return None
+
+
+def extract_grounding_from_results(product_name, category, results, default_abv=None, size_ml=None):
     ranked = []
     for pos, r in enumerate(results):
         title = getattr(r, "title", None) or (r.get("title", "") if isinstance(r, dict) else "")
@@ -901,6 +1202,8 @@ def extract_grounding_from_results(product_name, category, results):
     best_abv = None
     abv_source = abv_url = abv_note = ""
     best_rating = rating_source = rating_url = rating_note = ""
+    best_kcal_100 = None
+    cal_source = ""
 
     for _rank, _pos, dom, url, _title, snippet in ranked:
         if best_abv is None:
@@ -917,7 +1220,13 @@ def extract_grounding_from_results(product_name, category, results):
                 rating_source = r_src
                 rating_url = url
                 rating_note = _plain_excerpt(snippet)
-        if best_abv is not None and best_rating:
+        if best_kcal_100 is None:
+            ref_abv = best_abv if best_abv is not None else default_abv
+            found_cal = _extract_kcal_per_100ml(snippet, ref_abv, category, size_ml)
+            if found_cal is not None:
+                best_kcal_100 = found_cal
+                cal_source = _domain_label(dom)
+        if best_abv is not None and best_rating and best_kcal_100 is not None:
             break
 
     if best_rating:
@@ -937,6 +1246,8 @@ def extract_grounding_from_results(product_name, category, results):
         "abv": best_abv,
         "abv_source": abv_source,
         "abv_url": abv_url,
+        "kcal_per_100ml": best_kcal_100,
+        "cal_source": cal_source,
         "web_rating": best_rating,
         "web_source": web_source,
         "web_url": web_url,
@@ -1060,6 +1371,8 @@ def main():
     parser.add_argument("--keenable-ttl-days", type=int, default=30, help="Keenable grounding cache TTL in days")
     parser.add_argument("--force-download", action="store_true", help="Force re-download of Excel catalog")
     parser.add_argument("--skip-critic-scores", action="store_true", help="Skip Wine Enthusiast enrichment")
+    parser.add_argument("--skip-iowa-abd", action="store_true", help="Skip Iowa ABD exact-CSC proof/ABV join")
+    parser.add_argument("--iowa-ttl-days", type=int, default=IOWA_ABD_TTL_DAYS, help="Iowa ABD proof cache TTL in days")
     args = parser.parse_args()
 
     warnings = []
@@ -1069,6 +1382,7 @@ def main():
     meta_path = os.path.join(data_dir, "catalog_meta.json")
     cache_path = os.path.join(data_dir, "dabs_store_cache.json")
     keenable_cache_path = os.path.join(data_dir, "keenable_cache.json")
+    iowa_cache_path = os.path.join(data_dir, "iowa_abd_proof.json")
     we_index_path = os.path.join(data_dir, "we_wine_index.parquet")
     output_json = os.path.join(data_dir, "catalog.json")
 
@@ -1157,10 +1471,17 @@ def main():
     status_labels = enriched["Item Status"].map(lambda code: STATUS_LABELS.get(code, f"Status {code}"))
 
     est_abv = enriched["Category"].map(lambda c: CATEGORY_ESTIMATES[c][0])
-    non_alc_kcal_100 = enriched["Category"].map(lambda c: CATEGORY_ESTIMATES[c][1])
+    usda_profiles = [
+        estimate_non_alc_kcal_100ml(cat, cls_n, div_n, nm)
+        for cat, cls_n, div_n, nm in zip(
+            enriched["Category"], enriched["Class name"], enriched["Div Name"], enriched["Description"]
+        )
+    ]
+    non_alc_kcal_100 = pd.Series([p[0] for p in usda_profiles], index=enriched.index, dtype=float)
+    is_zero_carb_spirit = pd.Series([p[1] for p in usda_profiles], index=enriched.index, dtype=bool)
     pure_eth = enriched["Size"] * (est_abv / 100.0)
     est_units = pure_eth / 10.0
-    total_cal = pure_eth * 0.789 * 7.0 + enriched["Size"] * (non_alc_kcal_100 / 100.0)
+    total_cal = pure_eth * ETHANOL_KCAL_PER_ML + enriched["Size"] * (non_alc_kcal_100 / 100.0)
 
     unexpected_spa = sorted(set(enriched["On Spa"].str.lower().unique()) - {"yes", "no"})
     if unexpected_spa:
@@ -1177,6 +1498,9 @@ def main():
 
     store_cache = safe_load_json(cache_path, {})
     keenable_cache = safe_load_json(keenable_cache_path, {})
+    iowa_proof = load_or_fetch_iowa_abd(
+        iowa_cache_path, enriched, warnings, sess, skip=args.skip_iowa_abd, ttl_days=args.iowa_ttl_days
+    )
 
     in_store_mask = status_labels.isin(IN_STORE_STATUSES)
     if args.max_keenable_checks > 0:
@@ -1195,16 +1519,29 @@ def main():
                 if cap is not None and added >= cap:
                     break
 
-        _k_add(list(store_cache.keys()), cap=20)
+        not_iowa_mask = ~enriched["CSC"].str.zfill(6).isin(iowa_proof)
+        # Prioritize non-Iowa-verified SKUs where ABV & calories vary most:
+        # 1. Beer (on-sale first)
         beer_sale = enriched.loc[in_store_mask & on_sale & (enriched["Category"] == "Beer")].sort_values("Retail Price")["CSC"].tolist()
         beer_all = enriched.loc[in_store_mask & (enriched["Category"] == "Beer")].sort_values("Description")["CSC"].tolist()
-        _k_add(beer_sale + beer_all, cap=15)
-        spirit_cats = {"Spirits", "Liqueurs & Schnapps", "Cream Liqueurs"}
-        spirits_sale = enriched.loc[in_store_mask & on_sale & enriched["Category"].isin(spirit_cats)].sort_values("Retail Price")["CSC"].tolist()
-        _k_add(spirits_sale, cap=15)
+        _k_add(beer_sale + beer_all, cap=20)
+        # 2. Premixed / FMB, Cider & Sake
+        rtd_cats = {"Premixed / FMB", "Cider & Fruit Wine", "Sake"}
+        rtd_list = enriched.loc[in_store_mask & enriched["Category"].isin(rtd_cats)].sort_values("Retail Price")["CSC"].tolist()
+        _k_add(rtd_list, cap=15)
+        # 3. Cream & sweet liqueurs not already covered by Iowa ABD
+        liq_cats = {"Cream Liqueurs", "Liqueurs & Schnapps"}
+        liq_list = enriched.loc[in_store_mask & not_iowa_mask & enriched["Category"].isin(liq_cats)].sort_values("Retail Price")["CSC"].tolist()
+        _k_add(liq_list, cap=15)
+        # 4. Unmatched wines (on-sale first)
         unmatched_wine_mask = in_store_mask & (enriched["Category"] == "Wine") & pd.Series([s is None for s in c_scores], index=enriched.index)
         wine_sale = enriched.loc[unmatched_wine_mask & on_sale].sort_values("Retail Price")["CSC"].tolist()
-        _k_add(wine_sale, cap=10)
+        wine_all = enriched.loc[unmatched_wine_mask].sort_values("Retail Price")["CSC"].tolist()
+        _k_add(wine_sale + wine_all, cap=15)
+        # 5. Remaining checked store SKUs & non-Iowa spirits
+        _k_add([s for s in store_cache.keys() if str(s).zfill(6) not in iowa_proof], cap=15)
+        spirit_rem = enriched.loc[in_store_mask & not_iowa_mask & (enriched["Category"] == "Spirits") & on_sale].sort_values("Retail Price")["CSC"].tolist()
+        _k_add(spirit_rem, cap=15)
 
         k_pending = [s for s in k_seed if is_keenable_stale(keenable_cache.get(s), args.keenable_ttl_days)][: args.max_keenable_checks]
         if k_pending:
@@ -1212,13 +1549,18 @@ def main():
                 from keenable import Keenable
                 k_api_key = os.environ.get("KEENABLE_API_KEY")
                 k_client = Keenable(api_key=k_api_key) if k_api_key else Keenable()
-                row_lookup = enriched.set_index("CSC")[["Description", "Category"]].to_dict("index")
+                row_lookup = enriched.set_index("CSC")[["Description", "Category", "Size"]].to_dict("index")
                 k_ok = k_errs = k_consec = 0
                 for idx_k, sku in enumerate(k_pending):
                     if idx_k > 0 and args.delay > 0:
                         time.sleep(args.delay)
                     meta_k = row_lookup[sku]
-                    query = f"{meta_k['Description']} ABV review rating"
+                    cat_k = meta_k["Category"]
+                    query = (
+                        f"{meta_k['Description']} ABV calories carbs nutrition review"
+                        if cat_k in {"Beer", "Premixed / FMB", "Cider & Fruit Wine", "Cream Liqueurs", "Liqueurs & Schnapps"}
+                        else f"{meta_k['Description']} ABV review rating"
+                    )
                     try:
                         resp = k_client.search(
                             query,
@@ -1228,7 +1570,11 @@ def main():
                             timeout=20.0,
                         )
                         res_list = list(getattr(resp, "results", resp) or [])
-                        rec = extract_grounding_from_results(meta_k["Description"], meta_k["Category"], res_list)
+                        rec = extract_grounding_from_results(
+                            meta_k["Description"], cat_k, res_list,
+                            default_abv=CATEGORY_ESTIMATES.get(cat_k, (13.0, 15.0))[0],
+                            size_ml=int(meta_k["Size"]),
+                        )
                         rec["query"] = query
                         keenable_cache[sku] = rec
                         k_ok += 1
@@ -1290,9 +1636,10 @@ def main():
         print(f"Live lookups: {ok} updated, {errs} errors (cache total: {len(store_cache)})")
 
     rows = []
-    slc_in_stock = other_only = critic_scored = verified_abv_skus = grounded_skus = 0
+    slc_in_stock = other_only = critic_scored = verified_abv_skus = verified_cal_skus = iowa_matched_skus = grounded_skus = 0
     for i in range(len(enriched)):
         sku = enriched["CSC"].iat[i]
+        csc6 = str(sku).strip().zfill(6)
         cat_name = enriched["Category"].iat[i]
         size_ml_val = int(enriched["Size"].iat[i])
         rec = store_cache.get(sku)
@@ -1318,33 +1665,69 @@ def main():
                 avail = "Warehouse / None"
 
         abv_val = float(est_abv.iat[i])
-        u = float(est_units.iat[i])
-        cal_val = float(total_cal.iat[i])
         abv_ver = False
+        abv_source = ""
+        cal_ver = False
+        non_alc_100 = float(non_alc_kcal_100.iat[i])
+        zero_carb = bool(is_zero_carb_spirit.iat[i])
         web_rating = web_source = web_url = web_note = ""
+        k_kcal_100 = None
+
+        # Priority 1 for ABV: Iowa ABD exact NABCA CSC registration
+        irec = iowa_proof.get(csc6)
+        if isinstance(irec, dict):
+            i_abv = _valid_abv(irec.get("abv"), cat_name)
+            if i_abv is not None:
+                abv_val = i_abv
+                abv_ver = True
+                abv_source = "Iowa ABD"
+                iowa_matched_skus += 1
+
+        # Priority 2 for ABV + web review/rating/calories: Keenable quick grounding
         krec = keenable_cache.get(sku)
         if isinstance(krec, dict):
-            v_abv = _valid_abv(krec.get("abv"), cat_name) if krec.get("abv") is not None else None
-            if v_abv is not None:
-                p_eth = size_ml_val * (v_abv / 100.0)
-                u_new = p_eth / 10.0
-                if u_new > 0:
+            if not abv_ver and krec.get("abv") is not None:
+                v_abv = _valid_abv(krec.get("abv"), cat_name)
+                if v_abv is not None:
                     abv_val = v_abv
-                    u = u_new
-                    cal_val = p_eth * 0.789 * 7.0 + size_ml_val * (CATEGORY_ESTIMATES[cat_name][1] / 100.0)
                     abv_ver = True
+                    k_src = str(krec.get("abv_source") or "").strip()
+                    abv_source = f"Keenable ({k_src})" if k_src else "Keenable"
+            raw_kcal = krec.get("kcal_per_100ml")
+            if raw_kcal is not None:
+                try:
+                    cand_kcal = float(raw_kcal)
+                    eth_k = abv_val * ETHANOL_KCAL_PER_ML
+                    if max(15.0, eth_k * 0.90) <= cand_kcal <= (eth_k + _CAL_MAX_NON_ALC_100ML.get(cat_name, 180.0)):
+                        k_kcal_100 = cand_kcal
+                except (TypeError, ValueError):
+                    pass
             web_rating = str(krec.get("web_rating") or "")
             web_source = str(krec.get("web_source") or "")
             web_url = str(krec.get("web_url") or "")
             web_note = str(krec.get("web_note") or "")
 
+        p_eth = size_ml_val * (abv_val / 100.0)
+        u = p_eth / 10.0
         if u <= 0:
             continue
+        # Calories priority: 1) zero-carb straight spirit w/ verified ABV, 2) grounded serving-normalized kcal, 3) USDA SR Legacy subcategory baseline
+        if zero_carb and abv_ver:
+            cal_val = p_eth * ETHANOL_KCAL_PER_ML
+            cal_ver = True
+        elif k_kcal_100 is not None:
+            cal_val = size_ml_val * (k_kcal_100 / 100.0)
+            cal_ver = True
+        else:
+            cal_val = p_eth * ETHANOL_KCAL_PER_ML + size_ml_val * (non_alc_100 / 100.0)
+
         p = float(enriched["Retail Price"].iat[i])
         if c_scores[i] is not None:
             critic_scored += 1
         if abv_ver:
             verified_abv_skus += 1
+        if cal_ver:
+            verified_cal_skus += 1
         if abv_ver or web_rating or web_url:
             grounded_skus += 1
         rows.append([
@@ -1368,6 +1751,7 @@ def main():
             int(c_revs[i]) if c_revs[i] is not None else None,
             c_matches[i], c_regions[i], c_notes[i],
             abv_ver, web_rating, web_source, web_url, web_note,
+            abv_source, cal_ver,
         ])
 
     store_details = {
@@ -1412,6 +1796,10 @@ def main():
             "critic_source": "Wine Enthusiast (spawn99/wine-reviews)",
             "grounded_skus": grounded_skus,
             "verified_abv_skus": verified_abv_skus,
+            "verified_cal_skus": verified_cal_skus,
+            "iowa_matched_skus": iowa_matched_skus,
+            "abv_sources": "Iowa ABD Open Data (NABCA CSC) + Keenable (keenable.ai)",
+            "cal_source": "Zero-carb spirit physics + USDA FoodData Central SR Legacy + Keenable",
             "grounding_source": "Keenable (keenable.ai)",
             "keenable_ttl_days": args.keenable_ttl_days,
             "default_home": DEFAULT_HOME_REGION,
@@ -1434,7 +1822,7 @@ def main():
         raise RuntimeError("Post-write validation failed for catalog.json!")
 
     size_mb = os.path.getsize(output_json) / (1024 * 1024)
-    print(f"Validated & wrote {output_json} ({size_mb:.2f} MB) | Products: {len(rows):,} | Critic-scored: {critic_scored:,} | Grounded: {grounded_skus:,} ({verified_abv_skus:,} ABV✓) | Store details: {len(store_details):,} | Warnings: {len(warnings)}")
+    print(f"Validated & wrote {output_json} ({size_mb:.2f} MB) | Products: {len(rows):,} | Critic-scored: {critic_scored:,} | Iowa CSC: {iowa_matched_skus:,} | Verified ABV: {verified_abv_skus:,} | Verified Cal: {verified_cal_skus:,} | Grounded: {grounded_skus:,} | Store details: {len(store_details):,} | Warnings: {len(warnings)}")
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ jobs:
           if [ -n "$(git status --porcelain data/)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add data/catalog.json data/catalog_meta.json data/dabs_store_cache.json data/keenable_cache.json
+            git add data/catalog.json data/catalog_meta.json data/dabs_store_cache.json data/keenable_cache.json data/iowa_abd_proof.json
             git commit -m "chore: refresh Utah DABS catalog, store inventory & web grounding"
             git push
           fi
